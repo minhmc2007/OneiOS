@@ -150,8 +150,14 @@ fn host_device() {
     // (sec_vibrator_inputff is a force-feedback device, so no treble haptics as on the A56).
     let a55 = host_find("galaxy-a55").unwrap();
     assert!(a55.config.contains(&"gpu=2d") && a55.config.contains(&"panel-fallback=1080x2340@120"));
-    assert!(a55.config.contains(&"width=720") && a55.config.contains(&"height=1560") && a55.config.contains(&"scale=2"));
-    assert!(a55.config.contains(&"hz=60") && a55.config.contains(&"return-graceful-ms=4000") && a55.config.contains(&"astc=0"));
+    assert!(
+        a55.config.contains(&"width=720") && a55.config.contains(&"height=1560") && a55.config.contains(&"scale=2")
+    );
+    assert!(
+        a55.config.contains(&"hz=60")
+            && a55.config.contains(&"return-graceful-ms=4000")
+            && a55.config.contains(&"astc=0")
+    );
     assert!(!a55.config.iter().any(|c| c.starts_with("hw-backend")) && a55.env.is_empty() && !a55.takeover);
     // Xiaomi Mi A3 (laurel_sprout) on 4.14 / LineageOS where ro.soc.model is often empty: matched by model, codename, or platform.
     let p = phone(&tmp, "mia3-nosoc", "", "laurel_sprout", "trinket", "", "");
