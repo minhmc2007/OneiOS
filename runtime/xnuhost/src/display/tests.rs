@@ -140,16 +140,19 @@ const DSTRIDE: u32 = 80;
 static ANSWERED: AtomicU32 = AtomicU32::new(0);
 static ANSWERED_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// The helper: direct, copies the frame from guest RAM, compares it with the guest's pages 3, 1, 2 (4 KiB each, in that
-/// order), answers (answer 1: done, 2: done with DONE_FAILED, 0: never). (copied and right, its seq)
-fn direct_helper(path: PathBuf, answer: u32, ram: &'static [u8]) -> Option<(bool, u64)> {
+/// The helper: direct, waits for frame `want` (the newest wins), copies it from guest RAM, compares it with the guest's
+/// pages 3, 1, 2 (4 KiB each, in that order), answers (answer 1: done, 2: done with DONE_FAILED, 0: never).
+/// (copied and right, its seq)
+fn direct_helper(path: PathBuf, answer: u32, ram: &'static [u8], want: u64) -> Option<(bool, u64)> {
     let fd = xhd::connect(&path, 3000, &xhd::no_stop).ok()?;
     xhd::send_panel(fd.as_fd(), DW, DH, 120, xhd::PANEL_DIRECT).ok()?;
     let frame = xhd::recv_hello(fd.as_fd(), 3000).ok()?;
     let mut d = Direct::new();
     let mut damage = Rect::EMPTY;
     for _ in 0..300 {
-        if d.pending.is_some() || !xhd::drain_direct(fd.as_fd(), frame.width, frame.height, &mut damage, Some(&mut d)) {
+        if d.pending.is_some_and(|p| p.seq >= want)
+            || !xhd::drain_direct(fd.as_fd(), frame.width, frame.height, &mut damage, Some(&mut d))
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -198,7 +201,7 @@ fn direct_case(case: &str, answer: u32) {
         let map: &'static Map = Box::leak(Box::new(map));
         init(&c).expect("display init");
         let path = dir.join("display.sock");
-        let helper = std::thread::spawn(move || direct_helper(path, answer, map.bytes()));
+        let helper = std::thread::spawn(move || direct_helper(path, answer, map.bytes(), 2));
         set_ram(ram_fd.as_raw_fd(), RAM_PA, RAM_BYTES as u64);
         assert!(wait_for(direct), "the helper is direct");
         let segs = [Entry::new(RAM_PA + 0x3000, 0x1000), Entry::new(RAM_PA + 0x1000, 0x2000)]; // pages 3, then 1 and 2
@@ -244,7 +247,7 @@ fn the_send_answer() {
         let map: &'static Map = Box::leak(Box::new(map));
         init(&c).expect("display init");
         let path = dir.join("display.sock");
-        let helper = std::thread::spawn(move || direct_helper(path, 1, map.bytes()));
+        let helper = std::thread::spawn(move || direct_helper(path, 1, map.bytes(), 2));
         set_ram(ram_fd.as_raw_fd(), RAM_PA, RAM_BYTES as u64);
         assert!(wait_for(direct), "the helper is direct");
         let segs = [Entry::new(RAM_PA + 0x3000, 0x1000), Entry::new(RAM_PA + 0x1000, 0x2000)]; // pages 3, then 1 and 2
@@ -269,7 +272,8 @@ fn the_send_answer() {
         let map: &'static Map = Box::leak(Box::new(Map::new(ram_fd.as_fd(), RAM_BYTES, true).unwrap()));
         init(&c).expect("display init");
         let path = dir.join("display.sock");
-        let helper = std::thread::spawn(move || direct_helper(path, 0, map.bytes())); // never answers
+        // never answers; it copies the last frame, 5
+        let helper = std::thread::spawn(move || direct_helper(path, 0, map.bytes(), 5));
         set_ram(ram_fd.as_raw_fd(), RAM_PA, RAM_BYTES as u64);
         assert!(wait_for(direct));
         let segs = [Entry::new(RAM_PA + 0x3000, 0x1000), Entry::new(RAM_PA + 0x1000, 0x2000)]; // pages 3, then 1 and 2
@@ -301,7 +305,7 @@ fn a_posted_frame_ends_the_touch_wait() {
         let map: &'static Map = Box::leak(Box::new(Map::new(ram_fd.as_fd(), RAM_BYTES, true).unwrap()));
         init(&c).expect("display init");
         let path = dir.join("display.sock");
-        let helper = std::thread::spawn(move || direct_helper(path, 1, map.bytes()));
+        let helper = std::thread::spawn(move || direct_helper(path, 1, map.bytes(), 2));
         set_ram(ram_fd.as_raw_fd(), RAM_PA, RAM_BYTES as u64);
         assert!(wait_for(direct));
         let done: Done = std::sync::Arc::new(|_| {});
