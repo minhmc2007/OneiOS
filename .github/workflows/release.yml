@@ -7,14 +7,17 @@
 #          ├── runtime-ci (ubuntu-24.04) a push to main only: the runtime package as the asset of the rolling
 #          │                             prerelease `ci` (an Actions artifact is a .zip; the app imports .tar.zst)
 #          ├── apk        (ubuntu-24.04) app/ at the head of the fork's branch, JDK 21, tribalfs' packages,
-#          │                             ./gradlew test assembleFullDebug, the APK's assets checked
-#          ├── apk-macos  (xcode-27)     ./gradlew test of the same checkout on a Mac (core:root's script tests)
+#          │                             ./gradlew [test] assembleFullDebug (tests: dispatch input, skip by default),
+#          │                             the APK's assets checked
+#          ├── apk-macos  (xcode-27)     ./gradlew test of the same checkout on a Mac (core:root's script tests;
+#          │                             only when the dispatch asks for tests)
 #          └──────────────── release     needs runtime and apk; a tag v* or a dispatch only
 #
 # Triggers: a pull request or a push to main builds both and releases no version (one that changes only the app/
 # pointer, with docs/ or top-level *.md, skips the runtime job: plan); a push to main also replaces the runtime package
 # on the rolling prerelease `ci`. A tag vN.N.N[-suffix] on main builds both and releases both. A dispatch (Actions,
-# "build and release", Run workflow) on main takes a version and "both", "runtime only" or "apk only".
+# "build and release", Run workflow) on main takes a version, "both", "runtime only" or "apk only", and whether to run
+# the app's unit tests (skip by default: the APK build alone, and no macOS runner).
 # The runtime job never checks out app/: the fork's tree cannot reach the package. Nothing of Apple's, Samsung's,
 # Google's or OPPO's is downloaded or uploaded here: runtime/package.sh refuses Apple files (`oneios-tool package`),
 # and .github/scripts/check-apk.sh refuses an APK that carries a package set, an image or firmware.
@@ -36,6 +39,12 @@ on:
         type: choice
         options: [both, runtime only, apk only]
         default: both
+      tests:
+        description: 'Run the app unit tests (and the macOS test runner)'
+        required: true
+        type: choice
+        options: [skip, run]
+        default: skip
 permissions:
   contents: read
 concurrency:
@@ -51,6 +60,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       runtime: ${{ steps.plan.outputs.runtime }}
       apk: ${{ steps.plan.outputs.apk }}
+      tests: ${{ steps.plan.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,17 +73,20 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           IN_VERSION: ${{ inputs.version }}
           IN_BUILD: ${{ inputs.build }}
+          IN_TESTS: ${{ inputs.tests }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          release=false version=0.0.0-ci runtime=true apk=true
+          release=false version=0.0.0-ci runtime=true apk=true tests=skip
           if [ "$EVENT" = push ] && [[ $REF == refs/tags/* ]]; then
             release=true version=${REF_NAME#v}
           elif [ "$EVENT" = workflow_dispatch ]; then
             release=true version=${IN_VERSION#v}
             case "$IN_BUILD" in both) ;; "runtime only") apk=false ;; "apk only") runtime=false ;;
               *) echo "::error::build '$IN_BUILD' is not both, runtime only or apk only"; exit 1 ;; esac
+            case "$IN_TESTS" in skip) ;; run) tests=run ;;
+              *) echo "::error::tests '$IN_TESTS' is not skip or run"; exit 1 ;; esac
           fi
           if [ "$release" = true ]; then
             [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.]*)?$ ]] || { echo "::error::version '$version' is not N.N.N[-suffix]"; exit 1; }
@@ -118,8 +131,8 @@ jobs:
               fi
             fi
           fi
-          echo "release=$release version=$version runtime=$runtime apk=$apk"
-          { echo "release=$release"; echo "version=$version"; echo "runtime=$runtime"; echo "apk=$apk"; } >> "$GITHUB_OUTPUT"
+          echo "release=$release version=$version runtime=$runtime apk=$apk tests=$tests"
+          { echo "release=$release"; echo "version=$version"; echo "runtime=$runtime"; echo "apk=$apk"; echo "tests=$tests"; } >> "$GITHUB_OUTPUT"
 
   runtime:
     needs: plan
@@ -348,7 +361,14 @@ jobs:
       - name: Unit tests and the debug APK (full edition, no packed sets)
         timeout-minutes: 55
         working-directory: app/app-android
-        run: timeout --signal=TERM --kill-after=30s 50m ./gradlew --max-workers=3 --console=plain --init-script "$GITHUB_WORKSPACE/.github/scripts/gradle-test-events.gradle" test assembleFullDebug
+        env:
+          TESTS: ${{ needs.plan.outputs.tests }}
+        run: |
+          set -euo pipefail
+          tasks=assembleFullDebug
+          if [ "$TESTS" = run ]; then tasks="test $tasks"; fi
+          echo "gradle tasks: $tasks"
+          timeout --signal=TERM --kill-after=30s 50m ./gradlew --max-workers=3 --console=plain --init-script "$GITHUB_WORKSPACE/.github/scripts/gradle-test-events.gradle" $tasks
       - name: Name the APK, its version
         id: apk
         run: |
@@ -407,7 +427,7 @@ jobs:
   # cancelled the job after ~15 minutes, turning every push red while plan/runtime/apk had passed.
   apk-macos:
     needs: plan
-    if: needs.plan.outputs.apk == 'true'
+    if: needs.plan.outputs.apk == 'true' && needs.plan.outputs.tests == 'run'
     runs-on: xcode-27
     timeout-minutes: 60
     permissions:

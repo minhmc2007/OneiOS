@@ -17,11 +17,13 @@ OneOS-oneios-<versionName>-debug.apk               the OneOS app: the fork (subm
 OneOS-oneios-<versionName>-debug.apk.sha256        one sha256sum line
 ```
 
-A tag push releases both. A dispatch can release the runtime only or the APK only; a release without the runtime is
-never marked latest, because the app's runtime download reads `releases/latest` and refuses a release that has no
-`oneios-runtime-*-arm64.tar.zst` (the fork's `OneiosReleases.parse`). The APK's names match none of the app's
-runtime patterns, so the app ignores them. A release from `scripts/release/release.sh` (since 2026-12-01) has
-only a changelog in its notes: every commit since the last `v` tag, each linked, plus the full-diff link. A line is
+A tag push releases both. A dispatch can release the runtime only or the APK only, and runs the app's unit tests only
+when it asks for them (`tests`, `skip` by default: the APK is then built without `test`, and no macOS runner starts); a
+release without the runtime is never marked latest, because the app's runtime download reads `releases/latest` and
+refuses a release that has no `oneios-runtime-*-arm64.tar.zst` (the fork's `OneiosReleases.parse`). The APK's names
+match none of the app's runtime patterns, so the app ignores them. A release from `scripts/release/release.sh` (since
+2026-12-01) has only a changelog in its notes: every commit since the last `v` tag, each linked, plus the full-diff
+link. A line is
 added only when the release is unusual: no runtime, no APK, no Metal plug-in, or the legacy `624bab3` Metal runtime.
 The asset descriptions, CDHashes and the APK's SHA-256 and signing key are no longer repeated there: GitHub lists
 the assets beside their `.sha256` files, and `runtime.json` holds the rest. After publishing, the commit list is
@@ -169,7 +171,7 @@ from `KERNEL_MORE_DIRS` and `METAL_MORE_DIRS` (its header); `scripts/release/rel
 
 - `N.N.N` (semantic versioning) for releases, `N.N.N-suffix` for pre-releases (`0.1.0-rc1`); the tag is `v` + version.
 - A tag push is the whole release: the tag fires `release.yml` and every job after it runs by itself; a hand
-  `workflow run` dispatch only picks the runtime or the APK alone.
+  `workflow run` dispatch picks the runtime and/or the APK, and whether to run the unit tests, by its inputs.
 - The APK's versionName and versionCode need no hand bump: `app-android/app/build.gradle.kts` reads the fork's git
   history (the commits since OneiOS 0.1.10's fork commit on top of 143 for the code, the same count in the name's
   patch number), and the apk step only checks the code grew past 143 (`AppUpdate` compares codes).
@@ -224,26 +226,26 @@ manual-only `.github/workflows/metal-plugin.yml` builds the Metal plug-in for a 
 ```
 plan ──┬── runtime    ubuntu-24.04   the runtime package and its checks
        ├── apk        ubuntu-24.04   the OneOS app (submodule app/) and its checks
-       ├── apk-macos  xcode-27       ./gradlew test of the same app on a Mac
+       ├── apk-macos  xcode-27       ./gradlew test of the same app on a Mac (a dispatch with tests=run only)
        └───────────── release        needs runtime and apk; a tag or a dispatch only
 ```
 
-`runtime`, `apk` and `apk-macos` start together after `plan`. The runtime job does not build or download the optional
-guest plug-ins.
+`runtime`, `apk` and `apk-macos` start together after `plan`; the app's unit tests are skipped by default (`tests=skip`),
+so `apk` runs `assembleFullDebug` alone and `apk-macos` does not start. The runtime job does not build or download the
+optional guest plug-ins.
 
 | Trigger | Builds | Releases |
 |---|---|---|
-| a pull request, a push to `main` | runtime, apk, apk-macos; a change of only the `app/` pointer (with `docs/` or top-level `*.md`) skips runtime | nothing versioned (the runtime package and APK are Actions artifacts; a push to `main` also replaces the runtime package on the rolling prerelease `ci`) |
-| a tag `vN.N.N` or `vN.N.N-suffix` on `main` | all three build jobs | the runtime and the APK on the release of the tag |
-| a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version` and `both` / `runtime only` / `apk only`) | runtime and/or apk as selected; apk-macos with apk | the release `v<version>`, its tag made at the dispatched commit when missing |
+| a pull request, a push to `main` | runtime, apk; a change of only the `app/` pointer (with `docs/` or top-level `*.md`) skips runtime | nothing versioned (the runtime package and APK are Actions artifacts; a push to `main` also replaces the runtime package on the rolling prerelease `ci`) |
+| a tag `vN.N.N` or `vN.N.N-suffix` on `main` | runtime, apk | the runtime and the APK on the release of the tag |
+| a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version`, `both` / `runtime only` / `apk only`, and `tests` `skip` (default) / `run`) | runtime and/or apk as selected; the unit tests and apk-macos only with `tests=run` | the release `v<version>`, its tag made at the dispatched commit when missing |
 | a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24A446`) | the selected Metal plug-in on `xcode-27` | no release; a separate Actions artifact |
 
 - **plan**: whether the run releases, the version (`0.0.0-ci` when not), what it builds. For a pull request or a push to
   a branch whose only changes are the `app/` submodule pointer, `docs/` and top-level `*.md`, it sets `runtime=false`
   (the runtime job never checks out `app/`); tags, dispatches and any other changed path keep the runtime job. A release's version must be
   `N.N.N[-suffix]` and its commit on `main`. A tag whose release exists already (published from a build machine by
-  `scripts/release/release.sh`, "Releasing from a build machine" below) does not release again: its run builds and
-  tests only.
+  `scripts/release/release.sh`, "Releasing from a build machine" below) does not release again: its run builds only.
 - **metal-plugin**: manual-only Xcode 27 build on `xcode-27`. It fetches the pinned public sources, builds
   `NativeAdrenoMetal.bundle` and its `.gpuaddon` sidecar for the selected target, and uploads the bundle, build record,
   check report and build log as a separate artifact. It has no guest image-set input, so it accepts the absence of the
@@ -689,7 +691,7 @@ runtime/host-tests.sh                                  # the runtime's other hos
 runtime/package.sh 0.1.0                               # optional: look at out/release/*.runtime.json
 git tag -a v0.1.0 -m "OneiOS runtime 0.1.0" && git push origin v0.1.0
 # or, without a tag of your own: Actions, "build and release", Run workflow on main, with the version and what to build
-gh workflow run release.yml --ref main -f version=0.1.0 -f build=both      # "runtime only", "apk only"
+gh workflow run release.yml --ref main -f version=0.1.0 -f build=both -f tests=skip  # "runtime only", "apk only"; tests=run for the unit tests
 ```
 
 The workflow does the rest: the runtime from this commit, the APK from the head of the fork's branch `oneios`
