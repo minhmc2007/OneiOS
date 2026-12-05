@@ -140,6 +140,26 @@ pub const TABLE: &[HostDevice] = &[
         takeover: false,
     },
     HostDevice {
+        name: "galaxy-a55",
+        label: "Galaxy A55 (SM-A556, Exynos 1480)",
+        models: &["SM-A556"],
+        devices: &["a55x"],
+        socs: &["s5e8845"],
+        platforms: &["s5e8845"],
+        config: &[
+            "gpu=2d",
+            "panel-fallback=1080x2340@120",
+            "width=720",
+            "height=1560",
+            "scale=2",
+            "hz=60",
+            "return-graceful-ms=4000",
+            "astc=0",
+        ],
+        env: &[],
+        takeover: false,
+    },
+    HostDevice {
         name: "xiaomi-mi-a3",
         label: "Xiaomi Mi A3 (laurel_sprout, SM6125)",
         models: &["Mi A3"],
@@ -335,6 +355,9 @@ mod tests {
         assert_eq!(name(&facts("SM-S942B", "m1s", "s5e9965", "s5e9965")), "galaxy-s26-exynos");
         assert_eq!(name(&facts("", "m1s", "", "")), "galaxy-s26-exynos");
         assert_eq!(name(&facts("SM-A566E", "a56x", "s5e8855", "s5e8855")), "galaxy-a56");
+        assert_eq!(name(&facts("SM-A556B", "a55x", "s5e8845", "s5e8845")), "galaxy-a55");
+        assert_eq!(name(&facts("SM-A556E", "a55x", "s5e8845", "s5e8845")), "galaxy-a55");
+        assert_eq!(name(&facts("", "a55x", "", "")), "galaxy-a55");
         // The Galaxy S23 (issue #111): SM-S911, dm1q, SM8550, kalama — by model, codename, SoC and platform.
         assert_eq!(name(&facts("SM-S911B", "dm1q", "kalama", "SM8550")), "galaxy-s23");
         assert_eq!(name(&facts("", "dm1q", "", "")), "galaxy-s23");
@@ -363,6 +386,8 @@ mod tests {
         assert_eq!(line(&f), "host: galaxy-s24-ultra (Galaxy S24 Ultra (SM-S928, SM8650)), matched by ro.product.model=SM-S928B; defaults: pen=auto, encoder=auto");
         let f = parse("ro.product.model=SM-A566E\nro.soc.model=s5e8855\n");
         assert_eq!(line(&f), "host: galaxy-a56 (Galaxy A56 (SM-A566, Exynos 1580)), matched by ro.product.model=SM-A566E; defaults: gpu=auto, panel-fallback=1080x2340@120, width=720, height=1560, scale=2, hz=60, return-graceful-ms=4000, astc=0, hw-backend-haptics=treble, hw-backend-fallback=1");
+        let f = parse("ro.product.model=SM-A556B\nro.soc.model=s5e8845\n");
+        assert_eq!(line(&f), "host: galaxy-a55 (Galaxy A55 (SM-A556, Exynos 1480)), matched by ro.product.model=SM-A556B; defaults: gpu=2d, panel-fallback=1080x2340@120, width=720, height=1560, scale=2, hz=60, return-graceful-ms=4000, astc=0");
         let f = parse("ro.product.model=Mi A3\nro.product.device=laurel_sprout\nro.board.platform=trinket\nro.soc.model=\n");
         assert_eq!(line(&f), "host: xiaomi-mi-a3 (Xiaomi Mi A3 (laurel_sprout, SM6125)), matched by ro.product.model=Mi A3; defaults: gpu=auto, panel-fallback=720x1560@60, width=720, height=1560, scale=2, hz=60, return-graceful-ms=4000, astc=0, hw-backend=treble, hw-backend-fallback=1, ram-gpu-reserve=1024M, ram-tasks=200, ram-tasks-awake=100, ram-task-cost=2M, ram-session-reserve=512M, sensors-hz=25, ONEIOS_BRIGHT_MAX=2047");
         let f = parse("ro.product.model=SM-S936B\nro.product.device=pa2q\nro.soc.model=SM8750\n");

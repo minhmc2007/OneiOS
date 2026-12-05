@@ -132,10 +132,11 @@ image build attaches the three images with `hdiutil` (read-only, owners ignored)
 the fetch took 62 minutes (10.6 GiB at about 3 MB/s, then both decryptions), the image build 2 minutes with the
 archive (11.15 GB). The three images and the trust files are byte for byte the Linux PC's (the phone's manifest).
 
-### The iOS 16.5 (20F66) image set for the Galaxy A56 (2026-11-23)
+### The iOS 16.5 (20F66) image set for the Galaxy A56 and A55 (2026-11-23)
 
-The A56's set is iOS 16.5's own (docs/a56.md): every file from Apple's iPhone X restore file, except `kernel.kc`,
-which is the 24A446 one (section 3; `HOSTED_OUT=a56` below is the same series as the release kernel). The commands as
+The set is iOS 16.5's own (docs/a56.md, docs/a55.md): every file from Apple's iPhone X restore file, except `kernel.kc`,
+which is the 24A446 one (section 3; `HOSTED_OUT=a56` below is the same series as the release kernel). One profile and
+one built set serve both phones (the host phone does not enter the set). The commands as
 run on the Linux PC (20 cores; the OS image is a UDIF disk image, which `image build` converts: docs/image-format.md):
 
 ```sh
@@ -152,7 +153,7 @@ Result: 22 files, 8,979,698,218 bytes, `manifest.json` `9ef3423d...`; `os.img` `
 165,519 of its 179,361 files kept compressed and all readable (`image apfs-check`). On a phone the OneOS app's Make
 iOS image runs the same build with the runtime's `lib/profiles/ios-16.5-a56.toml` and its own prelink of the
 24A446 kernel (the app fetches Apple's 24A446 kernelcache first, as Update the kernel does). **Not booted**: there is
-no A56 here.
+no A56 or A55 here. The Galaxy A55 takes the same set with its `galaxy-a55` host row (2D first; docs/a55.md).
 
 ## 2. The kernel
 

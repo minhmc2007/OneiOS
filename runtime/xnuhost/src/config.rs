@@ -1783,7 +1783,7 @@ impl Config {
             self.hz = image.hz;
         }
         if self.hz == 0 {
-            self.hz = device.hz; // the host phone's rate (the galaxy-a56 row: 60, the fork's CPU-composited A56)
+            self.hz = device.hz; // the host phone's rate (the galaxy-a56/a55 rows: 60, the fork's CPU-composited frame)
         }
         // panel-fallback: the command line's, else the image set's, else the host phone's
         self.panel_fallback = self.panel_fallback.or(image.panel_fallback).or(device.panel_fallback);
@@ -1796,16 +1796,16 @@ impl Config {
         take!(self, image, "scale", scale);
         // The host phone's guest frame (width, height and its UI scale, taken as one): only where neither the command line
         // nor the image set gives a width or a height. Its scale then wins over the image set's, which is the scale of the
-        // panel-sized frame roottweak made the image for, but not over the command line's. The galaxy-a56 row: 720x1560 @2x,
+        // panel-sized frame roottweak made the image for, but not over the command line's. The galaxy-a56/a55 rows: 720x1560 @2x,
         // the fork's A56 frame since 2026-11-22 (Musicalista/OneiOS-A56 c83b9ca: the same 360x780 points as 1080x2340 @3x,
         // 2.25x fewer pixels for the CPU compositor; the display helper scales it to the panel).
-        // return-graceful-ms: the command line's, else the image set's (finish_ram), else the host phone's (galaxy-a56: 4000,
+        // return-graceful-ms: the command line's, else the image set's (finish_ram), else the host phone's (galaxy-a56/a55: 4000,
         // in which kernel 0106 sends logd SIGTERM so iOS's log reaches the Data store).
         if !self.given("return-graceful-ms") && !image.given("return-graceful-ms") && device.given("return-graceful-ms")
         {
             self.return_graceful_ms = device.return_graceful_ms;
         }
-        // astc: the command line's, else the image set's (the take below), else the host phone's (galaxy-a56: 0, its GPU
+        // astc: the command line's, else the image set's (the take below), else the host phone's (galaxy-a56/a55: 0, its GPU
         // is not the Adreno this was measured on).
         if !self.given("astc") && !image.given("astc") && device.given("astc") {
             self.astc = device.astc;
