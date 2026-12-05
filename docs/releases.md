@@ -319,11 +319,12 @@ guest plug-ins.
 
 ### Importing main's runtime from the `ci` release
 
-A push to `main` replaces the runtime package on the prerelease `ci` (`runtime-ci` above). Its asset is the
-`.tar.zst` itself, not the Actions artifact's `.zip`, so the phone's app can import it with "I have the file":
+A push to `main` replaces the runtime package on the prerelease `ci` of the repository that runs the workflow
+(`minhmc2007/OneiOS` for the Galaxy A55 port). Its asset is the `.tar.zst` itself, not the Actions artifact's
+`.zip`, so the phone's app can import it with "I have the file":
 
 ```sh
-gh release download ci --repo minhmc2007/OneiOS --pattern 'oneios-runtime-*.tar.zst'
+gh release download ci --repo <owner>/OneiOS --pattern 'oneios-runtime-*.tar.zst'
 ```
 
 The name is `oneios-runtime-0.0.0-ci-arm64.tar.zst` for a push (`plan`'s version). The release is a rolling build of
