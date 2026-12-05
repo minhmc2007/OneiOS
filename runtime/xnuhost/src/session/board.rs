@@ -245,7 +245,7 @@ impl Session {
         crate::arm64_emu::set_active(emu_active);
         xh_core::insn::TEXT_FIXUP_NON_PAC.store(emu_active, std::sync::atomic::Ordering::Relaxed);
         if is_arm64e && !has_hw_pac {
-            if config.non_pac_emu == config::NonPacEmu::On {
+            if emu_active {
                 logi!("non-pac-emu: allowing arm64e kernel on non-PAC host via software SIGILL emulation + 1:1 ARMv8.0 patching");
             } else {
                 loge!(
