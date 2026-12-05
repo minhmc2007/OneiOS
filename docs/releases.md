@@ -232,7 +232,7 @@ guest plug-ins.
 
 | Trigger | Builds | Releases |
 |---|---|---|
-| a pull request, a push to `main` | runtime, apk, apk-macos; a change of only the `app/` pointer (with `docs/` or top-level `*.md`) skips runtime | nothing (the runtime package and APK are Actions artifacts) |
+| a pull request, a push to `main` | runtime, apk, apk-macos; a change of only the `app/` pointer (with `docs/` or top-level `*.md`) skips runtime | nothing versioned (the runtime package and APK are Actions artifacts; a push to `main` also replaces the runtime package on the rolling prerelease `ci`) |
 | a tag `vN.N.N` or `vN.N.N-suffix` on `main` | all three build jobs | the runtime and the APK on the release of the tag |
 | a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version` and `both` / `runtime only` / `apk only`) | runtime and/or apk as selected; apk-macos with apk | the release `v<version>`, its tag made at the dispatched commit when missing |
 | a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24A446`) | the selected Metal plug-in on `xcode-27` | no release; a separate Actions artifact |
@@ -273,6 +273,11 @@ guest plug-ins.
   the phone", below). Artifact `oneios-runtime`: the `.tar.zst`, its `.sha256`, `.runtime.json`, and
   `oneios-tool-<version>-android-arm64` with its `.sha256`. Its limit is 45 min (the tool's Android build comes on
   top of the host one).
+- **runtime-ci**: a push to `main` only, after `runtime`. GitHub wraps an Actions artifact in a `.zip`; the OneOS app
+  imports a `.tar.zst`. This job downloads the `oneios-runtime` artifact, checks its `.sha256`, creates the
+  prerelease `ci` at the built commit when it is missing, and uploads the package and its `.sha256` with
+  `--clobber`, so the head of `main` can be imported on the phone ("Importing main's runtime from the `ci` release"
+  below). A pull request does not touch the release.
 - **apk**: what the fork's `.github/workflows/oneios-apk.yml` does, from OneiOS. `git submodule update --init
   --remote app` (the head of the branch `.gitmodules` names, `oneios`; the commit recorded in OneiOS is printed beside
   it); the token for tribalfs' packages (below); JDK 21 (Temurin); Gradle (`setup-gradle`, its open-source `basic`
@@ -307,9 +312,22 @@ guest plug-ins.
   the apk job checked), writes the
   notes, creates the release (a pre-release when the version has a suffix; `--latest=false` without a runtime), or
   adds this run's notes to an existing one. Assets are added, never replaced: an asset already on the release with
-  the same SHA-256 (GitHub's `digest`) is left, one with other bytes stops the job.
+  the same SHA-256 (GitHub's `digest`) is left, one with other bytes stops the job. The rolling `ci` prerelease is
+  the exception: `runtime-ci` replaces its package on every push to `main`.
 - Nothing of Apple's is downloaded. Actions are pinned by commit. A rerun needs Actions write, which the agents'
   token may not have; a push starts a new run.
+
+### Importing main's runtime from the `ci` release
+
+A push to `main` replaces the runtime package on the prerelease `ci` (`runtime-ci` above). Its asset is the
+`.tar.zst` itself, not the Actions artifact's `.zip`, so the phone's app can import it with "I have the file":
+
+```sh
+gh release download ci --repo minhmc2007/OneiOS --pattern 'oneios-runtime-*.tar.zst'
+```
+
+The name is `oneios-runtime-0.0.0-ci-arm64.tar.zst` for a push (`plan`'s version). The release is a rolling build of
+`main`, not a version: it is never `latest`, and a tag `vN.N.N` makes the real release.
 
 **tribalfs' packages.** The SESL9 and oneui-design libraries come from GitHub Packages
 (`maven.pkg.github.com/tribalfs`), whose Maven registry wants a login even for public packages.
