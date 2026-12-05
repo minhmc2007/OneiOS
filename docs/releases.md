@@ -205,7 +205,8 @@ runtime/package.sh 0.1.7-dev                           # -> out/release/oneios-r
 
 ## How the OneOS fork consumes it
 
-1. Takes the latest release of `akshaynexus/OneiOS` (or a pinned tag), downloads the `.tar.zst` and the `.sha256`.
+1. Takes the latest release of this repository (`minhmc2007/OneiOS`, the Galaxy A55 fork; or a pinned tag), downloads
+   the `.tar.zst` and the `.sha256`.
 2. Checks the SHA-256 of the archive, unpacks it, and checks every file against `runtime.json` (size, SHA-256, mode);
    a file that is not listed, or a listed file that is missing, refuses the whole package.
 3. Stages it as `/data/local/tmp/oneios/runtime/` and starts `runtime.json`'s `xnuhost` with the command line of
