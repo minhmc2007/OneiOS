@@ -284,8 +284,8 @@ mod tests {
         const FRAMES: usize = 30;
         const CHANGED_ROWS: usize = (H as usize) / 20; // 5% of rows (156 rows)
 
-        assert!(FRAME_BYTES <= RAM);
-        assert!(Slot::BYTES + NSEGS * Seg::BYTES <= SLOT_BYTES);
+        const { assert!(FRAME_BYTES <= RAM) };
+        const { assert!(Slot::BYTES + NSEGS * Seg::BYTES <= SLOT_BYTES) };
 
         let ram_fd = memfd("bench-snap-ram", RAM).unwrap();
         let tab_fd = memfd("bench-snap-tab", SLOTS * SLOT_BYTES).unwrap();
