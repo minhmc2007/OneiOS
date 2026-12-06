@@ -100,15 +100,19 @@ fn gpu_va(d: &InfoDevice, size: u64) -> Option<u64> {
 fn raw(dev: &dyn Dev, node: &str, heap: bool, log: LogFn) -> Result<(), String> {
     let ram = Ram::new(2 * PAGE, heap).map_err(|e| fail(log, "the RAM", e))?;
     ram.words(0, &[NOP; 8]);
+    let chunks = if heap {
+        None
+    } else {
+        Some(
+            dev.chunks(ram.fd.as_raw_fd(), PHYS, ram.size, &[Entry::new(PHYS, PAGE as u32)])
+                .map_err(|e| fail(log, "a udmabuf of the memfd", e))?,
+        )
+    };
     let fd = dev.open(node).map_err(|e| fail(log, node, e))?;
     let fd = fd.as_raw_fd();
-    let (dmabuf, map_size) = if heap {
-        (ram.fd.as_raw_fd(), 2 * PAGE)
-    } else {
-        let chunks = dev
-            .chunks(ram.fd.as_raw_fd(), PHYS, ram.size, &[Entry::new(PHYS, PAGE as u32)])
-            .map_err(|e| fail(log, "a udmabuf of the memfd", e))?;
-        (chunks[0].fd.as_raw_fd(), PAGE)
+    let (dmabuf, map_size) = match &chunks {
+        Some(c) => (c[0].fd.as_raw_fd(), PAGE),
+        None => (ram.fd.as_raw_fd(), 2 * PAGE),
     };
     let handle = prime_import(dev, fd, dmabuf).map_err(|e| fail(log, "PRIME_FD_TO_HANDLE", e))?;
     let mut d = InfoDevice::default();

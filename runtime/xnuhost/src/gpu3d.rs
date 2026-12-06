@@ -448,10 +448,10 @@ mod tests {
 
     #[test]
     fn heap_runs_are_offsets_into_the_ram_dma_buf() {
-        let e = [Entry::new(0x8_0000_3000, 0x2000), Entry::new(0x8_0000_5000, 0x1000)];
+        let e = [Entry::new(0x8_0000_3000, 0x2000), Entry::new(0x8_0000_6000, 0x1000)];
         assert_eq!(
             heap_runs(0x8_0000_0000, 0x1_0000, &e),
-            Ok(vec![Run { base: 0x3000, size: 0x2000 }, Run { base: 0x5000, size: 0x1000 }])
+            Ok(vec![Run { base: 0x3000, size: 0x2000 }, Run { base: 0x6000, size: 0x1000 }])
         );
         // adjacent segments join
         let e = [Entry::new(0x8_0000_3000, 0x1000), Entry::new(0x8_0000_4000, 0x2000)];
