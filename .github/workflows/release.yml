@@ -129,6 +129,9 @@ jobs:
                 runtime=false
                 echo "only the app/ submodule pointer (and docs) changed: the runtime job is skipped, the APK jobs run"
               fi
+              # A push to main builds the APK only when app/ changed: it is a check of the app, and a release builds
+              # it anyway. The runtime package (and the rolling `ci` prerelease) is what a push is for.
+              if [ "$EVENT" = push ] && [ "$app_changed" = false ]; then apk=false; fi
             fi
           fi
           echo "release=$release version=$version runtime=$runtime apk=$apk tests=$tests"
