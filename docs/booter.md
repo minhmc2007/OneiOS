@@ -324,7 +324,8 @@ A port of DarwinBoot with no firmware under it (C until 2026-11-23, now the crat
 - iOS 16.5's product, serial number and CoreImage fixup (2026-11-24, fix/a56-ios16-faults, docs/a56.md "The faults of
   the v0.1.24 boot"): for an image set of build 20F66 xnuhost also sets the loader's `Machine::product_id` to
   `IOS16_PRODUCT_ID` (the iPhone X's `/product product-id`, MobileGestalt 16.5's product key) and
-  `Machine::serial_number` to `IOS16_SERIAL` (`ONEIOS16A56`, made up). The loader writes `/product product-id` and
+  `Machine::serial_number` to `IOS16_SERIAL` (`ONEIOS16A56`, made up; `ios16-serial=` or a host row may name another:
+  the Galaxy A55's row sets `ONEIOS16A55`). The loader writes `/product product-id` and
   `product-description` (= `product-name`, "OneiOS guest") only without an identity tree, and the root's
   `serial-number` as 32 bytes in the layout XNU's IODTPlatformExpert turns into `IOPlatformSerialNumber` (bytes
   13..21, then 0..3: `machine::serial_number_property`, which refuses anything but 11 characters of A-Z and 0-9).

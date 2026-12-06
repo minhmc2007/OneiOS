@@ -511,6 +511,7 @@ const GIVEN_KEYS: &[&str] = &[
     "corner-radius",
     "artwork-subtype",
     "ios16-fixup",
+    "ios16-serial",
     "display-direct",
     "touch-exclusive",
     "session-mode",
@@ -702,6 +703,10 @@ pub struct Config {
     pub artwork_subtype: u32,
     /// the iOS 16.5 (20F66) text fixups (ios16_fixups: CoreImage's OpenGL ES fallback answers no context): on by default
     pub ios16_fixup: bool,
+    /// ios16-serial=: the serial number an iOS 16.5 guest shows (Settings > General > About), 11 characters of A-Z and
+    /// 0-9; ONEIOS16A56 (IOS16_SERIAL) unless a host row or the configuration names another (the Galaxy A55's row:
+    /// ONEIOS16A55).
+    pub ios16_serial: String,
     pub text_fixups: TextFixups,
     /// read /dev/input
     pub input: bool,
@@ -937,6 +942,12 @@ fn named<T>(parsed: Option<T>) -> Result<T, BadSetting> {
     parsed.ok_or(BadSetting)
 }
 
+/// ios16-serial=: 11 characters of A-Z and 0-9, the layout XNU's IODTPlatformExpert reads (the loader's
+/// serial_number_property refuses any other text).
+fn ios16_serial_ok(value: &str) -> bool {
+    xnuloader::machine::serial_number_property(value).is_some()
+}
+
 /// memory-class=: exact match against the catalog's choice list (off, auto, or a CoreUI class ID).
 fn parse_memory_class(value: &str) -> Option<MemoryClass> {
     match value {
@@ -1084,6 +1095,7 @@ impl Config {
             corner_radius: 0,
             artwork_subtype: 0,
             ios16_fixup: true,
+            ios16_serial: IOS16_SERIAL.to_owned(),
             text_fixups: TextFixups::default(),
             input: true,
             display_direct: true,
@@ -1299,6 +1311,10 @@ impl Config {
                 self.artwork_subtype = subtype;
             }
             "ios16-fixup" => self.ios16_fixup = flag(value)?,
+            "ios16-serial" => {
+                fmt_ok(ios16_serial_ok(value))?;
+                self.ios16_serial = value.to_owned();
+            }
             "text-fixup" => {
                 // FILE,OFFSET,ORIGINAL,REPLACEMENT in hex, as UniXNU's [payload] text_fixups (the kernel checks them again)
                 let commas = value.bytes().filter(|&b| b == b',').count();
@@ -1845,6 +1861,7 @@ impl Config {
             self.artwork_subtype = device.artwork_subtype;
         }
         take!(self, image, "ios16-fixup", ios16_fixup);
+        take!(self, image, "ios16-serial", ios16_serial);
         if self.text_fixups.is_empty() {
             self.text_fixups = image.text_fixups.clone();
         }
@@ -2375,6 +2392,7 @@ fn device_key(key: &str) -> bool {
             | "scale"
             | "return-graceful-ms"
             | "astc"
+            | "ios16-serial"
             | "pen"
             | "encoder"
             | "ram-gpu-reserve"

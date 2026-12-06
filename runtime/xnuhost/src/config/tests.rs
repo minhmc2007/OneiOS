@@ -2023,6 +2023,13 @@ fn ios16_fixups_only_for_20f66_once_and_switchable() {
     // the identity: 20 bytes (MobileGestalt's product-id length), a serial the loader's layout takes
     assert_eq!(IOS16_PRODUCT_ID.len(), 20);
     assert!(xnuloader::machine::serial_number_property(IOS16_SERIAL).is_some());
+    // ios16-serial=: the default, the A55's, and the loader's rule (11 characters of A-Z and 0-9)
+    assert_eq!(c.ios16_serial, IOS16_SERIAL);
+    c.set("ios16-serial", "ONEIOS16A55").unwrap();
+    assert_eq!(c.ios16_serial, "ONEIOS16A55");
+    for bad in ["ONEIOS16A5", "ONEIOS16A556", "oneios16a55", "ONEIOS-6A55", "ONEIOS 6A55"] {
+        assert!(Config::default().set("ios16-serial", bad).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -2152,8 +2159,17 @@ fn the_catalog() {
         assert_eq!(c.switch_value(s.name).as_deref(), Some(s.default), "{}: the default's value", s.name);
     }
     // a key: never a value the parser refuses (these are checked loosely: their rule is the length at most)
-    const LOOSE: [&str; 8] =
-        ["host-device", "panel-fallback", "text-fixup", "camera-model", "clusters", "disk", "disk-rw", "data-store"];
+    const LOOSE: [&str; 9] = [
+        "host-device",
+        "panel-fallback",
+        "text-fixup",
+        "camera-model",
+        "clusters",
+        "disk",
+        "disk-rw",
+        "data-store",
+        "ios16-serial",
+    ];
     for k in KEYS {
         let rule = k.rule();
         for v in samples(&rule) {

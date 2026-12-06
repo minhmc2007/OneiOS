@@ -844,11 +844,11 @@ impl Session {
         let build = self.image_set.as_ref().map(|s| s.build.as_str());
         if build == Some("20F66") {
             machine.product_id = Some(config::IOS16_PRODUCT_ID);
-            machine.serial_number = Some(config::IOS16_SERIAL.into());
+            machine.serial_number = Some(config.ios16_serial.clone());
             logi!(
                 "ios16: /product product-id {} (the iPhone X's, MobileGestalt's product), serial-number {}",
                 config::IOS16_PRODUCT_ID.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                config::IOS16_SERIAL
+                config.ios16_serial
             );
         }
         machine.display_width = fb_width;
