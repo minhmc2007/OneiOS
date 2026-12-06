@@ -1147,11 +1147,11 @@ pub(crate) mod tests {
     #[test]
     fn checksum_64bit_matches_16bit_reference() {
         fn add_ref(mut sum: u32, data: &[u8]) -> u32 {
-            let mut pairs = data.chunks_exact(2);
-            for w in &mut pairs {
+            let (pairs, rest) = data.as_chunks::<2>();
+            for w in pairs {
                 sum += u32::from(w[0]) << 8 | u32::from(w[1]);
             }
-            if let [last] = pairs.remainder() {
+            if let [last] = rest {
                 sum += u32::from(*last) << 8;
             }
             sum
