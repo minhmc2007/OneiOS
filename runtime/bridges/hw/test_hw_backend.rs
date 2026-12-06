@@ -45,7 +45,8 @@ fn host_device() {
 
     // The table: the home device first; names unique; every entry matches by a model; its xnuhost settings are only the
     // keys the config merges as device defaults (gpu, panel-fallback, hz, width, height, scale, return-graceful-ms, astc,
-    // ios16-serial, pen, encoder, ram-gpu-reserve, ram-tasks, ram-tasks-awake, ram-task-cost, ram-session-reserve, hw-backend*), its
+    // ios16-serial, pen, encoder, ram-gpu-reserve, ram-tasks, ram-tasks-awake, ram-task-cost, ram-session-reserve,
+    // ram-heap, hw-backend*), its
     // environment ones only
     // variables a bridge (or the audio helper, which inherits them) reads. The S24 Ultra's entry holds no environment
     // default: its bridges behave as today.
@@ -79,6 +80,7 @@ fn host_device() {
                     | "ram-tasks-awake"
                     | "ram-task-cost"
                     | "ram-session-reserve"
+                    | "ram-heap"
                     | "sensors-hz"
             );
             assert!(device_key || key.starts_with("hw-backend"), "{c}");
@@ -161,6 +163,7 @@ fn host_device() {
     );
     // iOS 16.5's About says this phone's serial, not the A56's default ONEIOS16A56
     assert!(a55.config.contains(&"ios16-serial=ONEIOS16A55"));
+    assert!(a55.config.contains(&"ram-heap=1"), "its sgpu cannot import a udmabuf");
     assert!(!host_find("galaxy-a56").unwrap().config.iter().any(|c| c.starts_with("ios16-serial")));
     assert!(!a55.config.iter().any(|c| c.starts_with("hw-backend")) && a55.env.is_empty() && !a55.takeover);
     // Xiaomi Mi A3 (laurel_sprout) on 4.14 / LineageOS where ro.soc.model is often empty: matched by model, codename, or platform.

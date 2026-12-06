@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Port of mem.c. Guest RAM: one memfd. xnuhost maps all of it once (the kernel's window, at the address the kernel
-//! runs at); each iOS task maps the pages XNU's pmap gives it, at the addresses iOS expects, from the same memfd.
-//! Shared memory between tasks is therefore two mappings of one offset.
+//! Port of mem.c. Guest RAM: one memfd, or on a host whose kernel's amdgpu cannot import a udmabuf (the Galaxy A55,
+//! docs/a55.md) one dma-buf from /dev/dma_heap/system (`ram-heap=1`). xnuhost maps all of it once (the kernel's
+//! window, at the address the kernel runs at); each iOS task maps the pages XNU's pmap gives it, at the addresses iOS
+//! expects, from the same file. Shared memory between tasks is therefore two mappings of one offset.
 //!
 //! The state (`g_mem`) is set once at the start and read everywhere (signal handlers included): atomics, read with
 //! [`state`].
@@ -34,7 +35,7 @@ impl std::error::Error for SetupFailed {}
 /// `xh_mem`, as one copy of its fields.
 #[derive(Debug, Clone, Copy)]
 pub struct Mem {
-    /// memfd of the RAM
+    /// memfd (or dma-heap dma-buf, heap) of the RAM
     pub fd: i32,
     /// where the window is mapped in xnuhost (= what the kernel sees)
     pub host: *mut u8,
@@ -51,6 +52,8 @@ pub struct Mem {
     pub head: u64,
     /// the window is mapped with MADV_HUGEPAGE (huge_choose said shmem THP)
     pub huge: bool,
+    /// the RAM is a dma-buf from /dev/dma_heap/system (ram-heap=1), not a memfd
+    pub heap: bool,
 }
 
 struct MemCell {
@@ -66,6 +69,7 @@ struct MemCell {
     fd_phys: AtomicU64,
     head: AtomicU64,
     huge: AtomicBool,
+    heap: AtomicBool,
 }
 
 static MEM: MemCell = MemCell {
@@ -81,6 +85,7 @@ static MEM: MemCell = MemCell {
     fd_phys: AtomicU64::new(0),
     head: AtomicU64::new(0),
     huge: AtomicBool::new(false),
+    heap: AtomicBool::new(false),
 };
 
 /// The RAM and the apertures as they are now.
@@ -99,6 +104,7 @@ pub fn state() -> Mem {
         fd_phys: m.fd_phys.load(Relaxed),
         head: m.head.load(Relaxed),
         huge: m.huge.load(Relaxed),
+        heap: m.heap.load(Relaxed),
     }
 }
 
@@ -122,31 +128,82 @@ const KVA_TOP: u64 = 0x3c_0000_0000;
 /// Linux 4.17 (not in every libc crate target, Android's included).
 pub(crate) const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
 
-/// Creates the RAM memfd (before the task factory forks): size + HEAD_ROOM bytes.
-pub fn create(size: u64) -> Result<(), SetupFailed> {
-    // Inherited by the task factory: no CLOEXEC. Sealable, and sealed against shrinking once it has its size: udmabuf,
-    // which turns the guest's pages into the dma-bufs the GPU imports (gpu3d), takes no other memfd. HEAD_ROOM more
-    // than the RAM: the window starts `head` bytes into the file (map); the rest of that room is never touched.
-    let fd = match xh_core::fd::memfd(c"xnuhost-ram", libc::MFD_ALLOW_SEALING) {
-        Ok(fd) => fd.into_raw_fd(),
-        Err(e) => {
-            loge!("memfd_create: {}", xh_core::sys::error_text(&e));
+/// struct dma_heap_allocation_data (uapi/linux/dma-heap.h) and DMA_HEAP_IOCTL_ALLOC.
+#[repr(C)]
+struct HeapAlloc {
+    len: u64,
+    fd: u32,
+    fd_flags: u32,
+    heap_flags: u64,
+}
+
+const DMA_HEAP_IOCTL_ALLOC: u32 = xh_core::ioctl::iowr(b'H', 0, std::mem::size_of::<HeapAlloc>());
+
+/// A dma-buf of `len` bytes from /dev/dma_heap/system (the generic system heap, s5e8845-dma-heap.dtsi; the Galaxy
+/// A55's only one). Its pages are allocated at once and never reclaimed; no CLOEXEC, so the task factory keeps it.
+/// Samsung's amdgpu calls the dma-buf ops' get_flags on an import, which a udmabuf has not (docs/a55.md).
+pub fn dma_heap_buffer(len: u64) -> Result<i32, SetupFailed> {
+    // SAFETY: a NUL-terminated path; no O_CREAT, so no mode.
+    let dev = unsafe { libc::open(c"/dev/dma_heap/system".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+    if dev < 0 {
+        loge!("/dev/dma_heap/system: {}", strerror(errno()));
+        return Err(SetupFailed);
+    }
+    let mut a = HeapAlloc { len, fd: u32::MAX, fd_flags: libc::O_RDWR as u32, heap_flags: 0 };
+    // SAFETY: the structure the request encodes, on the heap's descriptor.
+    let r = unsafe { xh_core::ioctl::ioctl(dev, DMA_HEAP_IOCTL_ALLOC, &mut a) };
+    // SAFETY: our descriptor of the heap device; the buffer is its own fd.
+    unsafe { libc::close(dev) };
+    if let Err(e) = r {
+        loge!("dma-heap: {} MiB: ioctl: {}", len >> 20, xh_core::sys::error_text(&e));
+        return Err(SetupFailed);
+    }
+    Ok(a.fd as i32)
+}
+
+/// Creates the RAM file (before the task factory forks): size + HEAD_ROOM bytes. A memfd unless `heap` (then a
+/// dma-buf from the system dma-heap).
+pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
+    let len = match size.checked_add(HEAD_ROOM) {
+        Some(v) => v,
+        None => {
+            loge!("RAM of {} MiB: size overflow", size >> 20);
             return Err(SetupFailed);
         }
     };
-    // SAFETY: our new descriptor.
-    if unsafe { libc::ftruncate(fd, (size + HEAD_ROOM) as libc::off_t) } != 0 {
-        loge!("RAM of {} MiB: {}", size >> 20, strerror(errno()));
-        // SAFETY: as above.
-        unsafe { libc::close(fd) };
-        return Err(SetupFailed);
-    }
-    // SAFETY: our new descriptor, kept raw for the process's life.
-    if xh_core::fd::seal_shrink(unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }).is_err() {
-        loge!("RAM: no shrink seal ({}): the GPU cannot import guest pages", strerror(errno()));
-    }
+    let fd = if heap {
+        match dma_heap_buffer(len) {
+            Ok(fd) => fd,
+            Err(e) => return Err(e),
+        }
+    } else {
+        // Inherited by the task factory: no CLOEXEC. Sealable, and sealed against shrinking once it has its size:
+        // udmabuf, which turns the guest's pages into the dma-bufs the GPU imports (gpu3d), takes no other memfd.
+        // HEAD_ROOM more than the RAM: the window starts `head` bytes into the file (map); the rest of that room is
+        // never touched.
+        let fd = match xh_core::fd::memfd(c"xnuhost-ram", libc::MFD_ALLOW_SEALING) {
+            Ok(fd) => fd.into_raw_fd(),
+            Err(e) => {
+                loge!("memfd_create: {}", xh_core::sys::error_text(&e));
+                return Err(SetupFailed);
+            }
+        };
+        // SAFETY: our new descriptor.
+        if unsafe { libc::ftruncate(fd, len as libc::off_t) } != 0 {
+            loge!("RAM of {} MiB: {}", size >> 20, strerror(errno()));
+            // SAFETY: as above.
+            unsafe { libc::close(fd) };
+            return Err(SetupFailed);
+        }
+        // SAFETY: our new descriptor, kept raw for the process's life.
+        if xh_core::fd::seal_shrink(unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }).is_err() {
+            loge!("RAM: no shrink seal ({}): the GPU cannot import guest pages", strerror(errno()));
+        }
+        fd
+    };
     MEM.fd.store(fd, Relaxed);
     MEM.size.store(size, Relaxed);
+    MEM.heap.store(heap, Relaxed);
     Ok(())
 }
 
@@ -154,6 +211,10 @@ pub fn create(size: u64) -> Result<(), SetupFailed> {
 /// stopping). Never shrinks: `F_SEAL_SHRINK` is set at [`create`], and Linux permits growing a shrink-sealed memfd
 /// via `ftruncate`.
 pub fn grow(new_size: u64) -> Result<(), SetupFailed> {
+    if MEM.heap.load(Relaxed) {
+        loge!("RAM: cannot grow a dma-heap buffer (ram-heap=1): its size is fixed at create");
+        return Err(SetupFailed);
+    }
     if MEM.host.load(Relaxed) != 0 {
         loge!("RAM: cannot grow after mem::map");
         return Err(SetupFailed);
@@ -193,6 +254,7 @@ pub fn grow(new_size: u64) -> Result<(), SetupFailed> {
 /// offset agree modulo 2 MiB and, where shmem THP is on, Linux maps the window in 2 MiB entries.
 pub fn map(low21: u64, huge: bool) -> Result<(), SetupFailed> {
     let size = MEM.size.load(Relaxed);
+    let huge = huge && !MEM.heap.load(Relaxed); // a dma-buf's pages are already allocated: no THP advice
     let head = low21 & 0x1f_ffff;
     let length = (head + size) as usize;
     let mut want = RAM_HINT;
@@ -429,7 +491,7 @@ pub(crate) mod tests {
         let _m = crate::cpu::tests::machine();
         let initial = 4 << 20;
         let larger = 8 << 20;
-        assert!(create(initial).is_ok());
+        assert!(create(initial, false).is_ok());
         let fd = state().fd;
         assert!(fd >= 0 && state().size == initial);
         let file_size = |fd: i32| -> u64 {
@@ -451,6 +513,7 @@ pub(crate) mod tests {
         // Clean up global MEM state for subsequent tests.
         MEM.fd.store(-1, Relaxed);
         MEM.size.store(0, Relaxed);
+        MEM.heap.store(false, Relaxed);
         // SAFETY: closing our test memfd.
         unsafe { libc::close(fd) };
     }

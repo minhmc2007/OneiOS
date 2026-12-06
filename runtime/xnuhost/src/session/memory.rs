@@ -102,6 +102,16 @@ impl MemoryWatch {
         if !b.is_empty() {
             logi!("memory: the host at the start (before the guest's RAM is held; MiB): {b}");
         }
+        if config.ram_heap {
+            // The dma-heap's pages are allocated and unreclaimable from the start (config.rs ram-heap): iOS's RAM is
+            // held as the rule asks, and there is nothing to prefault, lock or give back (mlock cannot pin PFNMAP).
+            crate::hostcalls::update_info(|i| i.features |= XH_FEATURE_RAM_FIXED);
+            logi!(
+                "memory: the guest's RAM is one dma-buf from /dev/dma_heap/system (ram-heap=1): {} MiB allocated, never reclaimed; nothing to prefault or lock, free pages are not given back",
+                mem::state().size >> 20
+            );
+            return;
+        }
         if config.ram_ondemand {
             self.on_demand_start(config);
             return;

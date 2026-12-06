@@ -654,7 +654,7 @@ impl Session {
                     addon_read = Some(addon);
                     found
                 },
-                || gpu3d_amdgpu::selftest::run(sys.clone(), node, gpu_log),
+                || gpu3d_amdgpu::selftest::run(sys.clone(), node, m.heap, gpu_log),
             );
             let fail = |why: String| {
                 if config.gpu == Gpu::ThreeD {
@@ -685,6 +685,7 @@ impl Session {
                         pool,
                         phys + window,
                         pool_bytes,
+                        m.heap,
                         gpu_log,
                     );
                     match opened {

@@ -131,7 +131,8 @@ pub fn kgsl_open(
 }
 
 /// The amdgpu native context on the render node `node` (gpu3d_amdgpu.rs: the Galaxy A56's Xclipse), over the same
-/// RAM and pool as [`kgsl_open`]. Err(why) when the node is not amdgpu or cannot be probed.
+/// RAM and pool as [`kgsl_open`]; `heap`: the RAM is a dma-heap dma-buf, imported once per context. Err(why) when the
+/// node is not amdgpu or cannot be probed.
 #[allow(clippy::too_many_arguments)]
 pub fn amdgpu_open(
     node: &str,
@@ -141,9 +142,10 @@ pub fn amdgpu_open(
     pool_host: *mut u8,
     pool_pa: u64,
     pool_size: u64,
+    heap: bool,
     log: LogFn,
 ) -> Result<Box<dyn Gpu3d>, String> {
-    crate::gpu3d_amdgpu::open(node, ram_fd, ram_phys, ram_size, pool_host, pool_pa, pool_size, log)
+    crate::gpu3d_amdgpu::open(node, ram_fd, ram_phys, ram_size, pool_host, pool_pa, pool_size, heap, log)
 }
 
 // ---- guest pages as dma-bufs (/dev/udmabuf)---------------------------------------------------------------------------
@@ -173,6 +175,38 @@ fn udmabuf_dev() -> Result<RawFd, Errno> {
 pub struct Chunk {
     pub fd: OwnedFd,
     pub size: u64,
+}
+
+/// A run of guest pages inside the RAM dma-buf (ram-heap): its offset there and its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub base: u64,
+    pub size: u64,
+}
+
+/// The guest pages of a resource as the renderer imports them: one udmabuf per chunk, or (ram-heap) the runs of the
+/// RAM dma-buf itself, which a context imports once.
+#[derive(Debug)]
+pub enum Pages {
+    Udma(Vec<Chunk>),
+    Heap(Vec<Run>),
+}
+
+impl Pages {
+    /// The bytes the guest blob covers.
+    pub fn size(&self) -> u64 {
+        match self {
+            Pages::Udma(c) => c.iter().map(|c| c.size).sum(),
+            Pages::Heap(r) => r.iter().map(|r| r.size).sum(),
+        }
+    }
+
+    pub fn parts(&self) -> usize {
+        match self {
+            Pages::Udma(c) => c.len(),
+            Pages::Heap(r) => r.len(),
+        }
+    }
 }
 
 fn parameter(name: &str) -> i64 {
@@ -364,6 +398,34 @@ pub fn udmabuf(ram_fd: RawFd, ram_phys: u64, ram_size: u64, entries: &[Entry]) -
     Ok(chunks.pop().unwrap().fd)
 }
 
+/// The guest pages of a blob inside the RAM dma-buf (ram-heap): each segment's offset there (`addr - ram_phys`), with
+/// adjacent segments joined. EINVAL for a segment outside the RAM or not whole pages, as [`udmabufs`].
+pub fn heap_runs(ram_phys: u64, ram_size: u64, entries: &[Entry]) -> Result<Vec<Run>, Errno> {
+    if entries.is_empty() {
+        return Err(Errno(libc::EINVAL));
+    }
+    for e in entries {
+        let (addr, length) = (e.addr, e.length as u64);
+        if length == 0
+            || (addr | length) & 0xfff != 0
+            || addr < ram_phys
+            || addr - ram_phys > ram_size
+            || length > ram_size - (addr - ram_phys)
+        {
+            return Err(Errno(libc::EINVAL));
+        }
+    }
+    let mut runs: Vec<Run> = Vec::with_capacity(entries.len());
+    for e in entries {
+        let base = e.addr - ram_phys;
+        match runs.last_mut() {
+            Some(r) if r.base + r.size == base => r.size += e.length as u64,
+            _ => runs.push(Run { base, size: e.length as u64 }),
+        }
+    }
+    Ok(runs)
+}
+
 /// A borrowed view of chunks, for an attach.
 pub fn chunk_views(chunks: &[Chunk]) -> Vec<(BorrowedFd<'_>, u64)> {
     use std::os::fd::AsFd;
@@ -382,5 +444,27 @@ mod tests {
         let first = udmabuf_dev().expect("open /dev/udmabuf");
         let second = udmabuf_dev().expect("reuse /dev/udmabuf");
         assert_eq!(first, second, "persistent /dev/udmabuf fd must be reused");
+    }
+
+    #[test]
+    fn heap_runs_are_offsets_into_the_ram_dma_buf() {
+        let e = [Entry::new(0x8_0000_3000, 0x2000), Entry::new(0x8_0000_5000, 0x1000)];
+        assert_eq!(
+            heap_runs(0x8_0000_0000, 0x1_0000, &e),
+            Ok(vec![Run { base: 0x3000, size: 0x2000 }, Run { base: 0x5000, size: 0x1000 }])
+        );
+        // adjacent segments join
+        let e = [Entry::new(0x8_0000_3000, 0x1000), Entry::new(0x8_0000_4000, 0x2000)];
+        assert_eq!(heap_runs(0x8_0000_0000, 0x1_0000, &e), Ok(vec![Run { base: 0x3000, size: 0x3000 }]));
+        // outside the RAM, not whole pages, empty
+        for e in [
+            vec![Entry::new(0x7_ffff_f000, 0x1000)],
+            vec![Entry::new(0x8_0000_f000, 0x2000)],
+            vec![Entry::new(0x8_0000_1001, 0x1000)],
+            vec![Entry::new(0x8_0000_1000, 0x800)],
+            vec![],
+        ] {
+            assert_eq!(heap_runs(0x8_0000_0000, 0x1_0000, &e), Err(Errno(libc::EINVAL)), "{e:?}");
+        }
     }
 }

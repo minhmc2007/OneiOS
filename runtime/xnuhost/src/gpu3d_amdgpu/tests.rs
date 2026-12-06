@@ -61,10 +61,18 @@ struct Rig {
 
 impl Rig {
     fn new(chunks: Chunks) -> Rig {
-        Self::with_stand(Stand::new("amdgpu", chunks))
+        Self::with_heap(chunks, false)
+    }
+
+    fn with_heap(chunks: Chunks, heap: bool) -> Rig {
+        Self::open(Stand::new("amdgpu", chunks), heap)
     }
 
     fn with_stand(stand: Arc<Stand>) -> Rig {
+        Self::open(stand, false)
+    }
+
+    fn open(stand: Arc<Stand>, heap: bool) -> Rig {
         let fd = xh_core::fd::sealed_memfd(c"test-ram", 0, RAM_BYTES).unwrap();
         // SAFETY: a shared map of our memfd, kept for the test's life.
         let ram = unsafe {
@@ -89,6 +97,7 @@ impl Rig {
             host,
             RAM_PHYS + pool,
             POOL_BYTES,
+            heap,
             log_line,
         )
         .unwrap();
@@ -221,6 +230,7 @@ fn only_an_amdgpu_node_is_taken() {
         pool.as_mut_ptr(),
         RAM_PHYS + RAM_BYTES - POOL_BYTES,
         POOL_BYTES,
+        false,
         log_line,
     );
     assert!(r.err().unwrap().contains("is the i915 driver"));
@@ -461,6 +471,43 @@ fn a_display_surface_is_imported_where_it_is_attached() {
     assert_eq!(rig.stand.handles(fb), 0);
     g.unref(7);
     assert_eq!(rig.stand.handles(fa), 0);
+}
+
+#[test]
+fn heap_mode_imports_the_ram_dma_buf_once_per_context() {
+    let rig = Rig::with_heap(Chunks::PerSegment, true);
+    let g = &rig.gpu;
+    let mut guest = rig.ctx(1, "xnu:heap");
+    let _b = rig.ctx(2, "xnu:backboardd");
+    let actx = amd_ctx(&mut guest);
+    let va = 0x40_0000_0000;
+    nop_bo(&rig, &mut guest, 5, 1, va);
+    rig.bo(&mut guest, 6, 2, 2, 1, 500);
+    let fa = rig.file(1);
+    assert_eq!(rig.stand.handles(fa), 1, "both BOs are runs of the context's one RAM import");
+    let mut fence = vec![0u8; 8];
+    le::put_u32(&mut fence, 0, 6);
+    le::put_u32(&mut fence, 4, (PAGE + 16) as u32);
+    let chunks = [
+        (AMDGPU_CHUNK_ID_BO_HANDLES, body::bo_list(&[(5, 3), (6, 1)])),
+        (AMDGPU_CHUNK_ID_FENCE, fence),
+        (AMDGPU_CHUNK_ID_IB, body::ib(va + 2 * PAGE, 32, AMDGPU_HW_IP_GFX, 0)),
+    ];
+    assert_eq!(cs(&mut guest, actx, 1, &chunks), Ok(0));
+    let s = rig.stand.st().submissions[0].clone();
+    assert_eq!(s.bo_list.len(), 1, "one handle, named once");
+    assert_eq!(s.bo_list[0].bo_priority, 3);
+    let f = s.fence.unwrap();
+    assert_eq!(f.handle, s.bo_list[0].bo_handle);
+    assert_eq!(f.offset, (502 * PAGE + 16) as u32, "the second run's offset in the RAM dma-buf");
+    // A surface in two contexts: each imports the RAM once, and unref keeps the shared handle for the context.
+    let e = [Entry::new(RAM_PHYS + 400 * PAGE, PAGE as u32)];
+    g.create_blob(0, 7, gpu3d::BLOB_GUEST, gpu3d::BLOB_FLAG_GUEST_HANDLE, 0, PAGE, &e).unwrap();
+    g.attach(2, 7, true).unwrap();
+    assert_eq!(rig.stand.handles(rig.file(2)), 1);
+    g.attach(2, 7, false).unwrap();
+    assert_eq!(rig.stand.handles(rig.file(2)), 1, "the context's import stays");
+    assert!(said("guest pages in the RAM's dma-buf, imported once per context"));
 }
 
 // ---- VA maps across chunks ------------------------------------------------------------------------------------
@@ -750,7 +797,7 @@ fn fences_retire_in_order_when_their_work_is_done() {
 fn the_self_test_passes_on_a_working_gpu() {
     let stand = Stand::new("amdgpu", Chunks::PerSegment);
     stand.st().instant = true;
-    selftest::run(stand.clone(), NODE, log_line).unwrap();
+    selftest::run(stand.clone(), NODE, false, log_line).unwrap();
     for line in [
         "gpu: self-test: PASS raw: guest memory (a udmabuf of a sealed memfd) imported into /stand-in/dri/renderD128 and mapped at GPU address 0x",
         "gpu: self-test: PASS raw: an IB of 8 GFX NOPs submitted",
@@ -771,14 +818,14 @@ fn the_self_test_passes_on_a_working_gpu() {
 #[test]
 fn the_self_test_fails_on_a_gpu_that_never_finishes() {
     let stand = Stand::new("amdgpu", Chunks::PerSegment);
-    let e = selftest::run(stand.clone(), NODE, log_line).unwrap_err();
+    let e = selftest::run(stand.clone(), NODE, false, log_line).unwrap_err();
     assert_eq!(e, "gpu: self-test: FAIL at WAIT_CS: the GPU did not finish it in 1 s");
     let stand = Stand::new("amdgpu", Chunks::PerSegment);
     stand.st().fail.insert(DRM_IOCTL_PRIME_FD_TO_HANDLE, libc::EINVAL);
-    assert!(selftest::run(stand, NODE, log_line)
+    assert!(selftest::run(stand, NODE, false, log_line)
         .unwrap_err()
         .starts_with("gpu: self-test: FAIL at PRIME_FD_TO_HANDLE"));
-    assert!(selftest::run(Stand::new("amdgpu", Chunks::PerSegment), "/dev/none", log_line).is_err());
+    assert!(selftest::run(Stand::new("amdgpu", Chunks::PerSegment), "/dev/none", false, log_line).is_err());
 }
 
 // ---- the plug-in and the choice ---------------------------------------------------------------------------------
@@ -1292,6 +1339,6 @@ fn galaxy_a56_xclipse_540_probe_capset_memory_fallback_and_selftest() {
     // Self-test passes on the exact A56 Xclipse 540 profile.
     let st = Stand::new_a56(Chunks::PerSegment);
     st.st().instant = true;
-    selftest::run(st, NODE, log_line).unwrap();
+    selftest::run(st, NODE, false, log_line).unwrap();
     assert!(said("device 0x73a0"));
 }

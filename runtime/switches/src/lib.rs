@@ -881,6 +881,7 @@ pub const KEYS: &[Key] = &[
     sized("ram-session-reserve"),
     flag("ram-fit"),
     flag("ram-huge"),
+    flag("ram-heap"),
     sized("ram-gpu-reserve"),
     int("ram-pagetable-percent", 0, 50),
     int("ram-hold-percent", 0, 50),

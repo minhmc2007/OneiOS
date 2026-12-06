@@ -494,6 +494,7 @@ const GIVEN_KEYS: &[&str] = &[
     "ram-session-reserve",
     "ram-fit",
     "ram-huge",
+    "ram-heap",
     "ram-gpu-reserve",
     "ram-pagetable-percent",
     "ram-hold-percent",
@@ -641,6 +642,10 @@ pub struct Config {
     pub ram_fit_on: bool,
     /// ram-huge=0|1 (1): 2 MiB host pages for the RAM where the host allows them (fix-ram-hugepages)
     pub ram_huge: bool,
+    /// ram-heap=0|1 (0): the RAM is one dma-buf from /dev/dma_heap/system (the Galaxy A55: its amdgpu calls the
+    /// dma-buf ops' get_flags on an import, which a udmabuf has not). Its pages are allocated, not prefaulted, locked
+    /// or given back, and its size is fixed at the start.
+    pub ram_heap: bool,
     /// ram-gpu-reserve=SIZE (256 MiB): KGSL's own memory and the GPU's host buffers
     pub ram_gpu_reserve: u64,
     /// ram-pagetable-percent=N (0): page tables, % of the guest's RAM, on top of ram-task-cost
@@ -1064,6 +1069,7 @@ impl Config {
             ram_unlock_below: RAM_UNLOCK_BELOW,
             ram_fit_on: true,
             ram_huge: true,
+            ram_heap: false,
             ram_gpu_reserve: RAM_GPU_RESERVE,
             ram_pagetable_percent: RAM_PAGETABLE_PERCENT,
             ram_hold_percent: RAM_HOLD_PERCENT,
@@ -1270,6 +1276,7 @@ impl Config {
             "ram-session-reserve" => self.ram_session_reserve = size_below_tib(value)?,
             "ram-fit" => self.ram_fit_on = flag(value)?,
             "ram-huge" => self.ram_huge = flag(value)?,
+            "ram-heap" => self.ram_heap = flag(value)?,
             "ram-gpu-reserve" => self.ram_gpu_reserve = size_below_tib(value)?,
             "ram-pagetable-percent" => self.ram_pagetable_percent = number(value, 0, 50)?,
             "ram-hold-percent" => self.ram_hold_percent = number(value, 0, 50)?,
@@ -2006,6 +2013,12 @@ impl Config {
         // Option C (2026-11-23, off unless asked): faulted in as used, each page locked as it comes in, free pages given
         // back: ram-giveback=1's way with a lock on fault (session/memory.rs ram_fix_start). Never prefaulted.
         take!(self, image, "ram-ondemand", ram_ondemand);
+        // ram-heap: one dma-buf from the system dma-heap, its pages allocated at once (the Galaxy A55's amdgpu cannot
+        // import a udmabuf). Nothing to prefault, lock or give back; mlock cannot pin a PFNMAP mapping.
+        take!(self, image, "ram-heap", ram_heap);
+        if !self.given("ram-heap") && !image.given("ram-heap") && device.given("ram-heap") {
+            self.ram_heap = device.ram_heap;
+        }
         if self.ram_ondemand {
             self.ram_giveback = true;
         }
@@ -2022,6 +2035,15 @@ impl Config {
         }
         if !self.ram_prefault {
             self.ram_lock = false;
+        }
+        // ram-heap overrides the four above: the heap allocates its pages at once, so there is nothing to prefault,
+        // lock, lock on fault or give back (mlock cannot pin a PFNMAP mapping).
+        if self.ram_heap {
+            self.ram_ondemand = false;
+            self.ram_giveback = false;
+            self.ram_prefault = false;
+            self.ram_lock = false;
+            self.ram_huge = false;
         }
         take!(self, image, "ram-unlock-below", ram_unlock_below);
         // A locked RAM always has its valve: under it the host may swap the guest again rather than reclaim every other
@@ -2061,6 +2083,9 @@ impl Config {
         }
         take!(self, image, "ram-fit", ram_fit_on);
         take!(self, image, "ram-huge", ram_huge);
+        if self.ram_heap {
+            self.ram_huge = false;
+        }
         take!(self, image, "ram-gpu-reserve", ram_gpu_reserve);
         if !self.given("ram-gpu-reserve") && !image.given("ram-gpu-reserve") && device.given("ram-gpu-reserve") {
             self.ram_gpu_reserve = device.ram_gpu_reserve;
@@ -2317,6 +2342,7 @@ impl Config {
             | "ram-tasks-awake"
             | "ram-task-cost"
             | "ram-session-reserve"
+            | "ram-heap"
             | "sensors-hz" => self.given(key) || image.given(key),
             "boot-args-add" => false,
             _ => {

@@ -1278,7 +1278,7 @@ fn amdgpu(args: &[String]) -> i32 {
             return 1;
         }
     }
-    match amd::selftest::run(sys, node, log_line) {
+    match amd::selftest::run(sys, node, false, log_line) {
         Ok(()) => {
             println!("ok");
             0
