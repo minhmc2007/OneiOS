@@ -952,7 +952,7 @@ impl Amdgpu {
                     }
                     // K2: each resource's chunks, with its priority. ram-heap: every piece of a resource is the one
                     // shared import, so the list names each handle once (the priority the highest asked).
-                    let mut list = Vec::new();
+                    let mut list: Vec<BoListEntry> = Vec::new();
                     for e in data.chunks_exact(8) {
                         let (res, prio) = (le::u32(e, 0), le::u32(e, 4));
                         let Some(o) = c.objects.get(&res) else { return bad(format!("BO list: no resource {res}")) };
