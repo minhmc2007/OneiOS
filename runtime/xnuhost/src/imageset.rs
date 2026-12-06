@@ -756,14 +756,7 @@ impl Verify {
         }
         let digest = set.find(&file.hashes).expect("listed").sha256;
         let bytes = (count as usize).div_ceil(8) + 1;
-        Ok(Verify {
-            list,
-            size: image,
-            count,
-            chunk,
-            digest,
-            done: (0..bytes).map(|_| AtomicU8::new(0)).collect(),
-        })
+        Ok(Verify { list, size: image, count, chunk, digest, done: (0..bytes).map(|_| AtomicU8::new(0)).collect() })
     }
 
     /// xh_verify_range: checks every chunk that [offset, offset + length) touches and that was not checked before, by
