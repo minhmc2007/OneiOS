@@ -527,18 +527,22 @@ fn net_device() {
     g.post1(1, 3, dhcp.len() as u32, false);
     assert_eq!(g.reap(1), Some(0));
     assert!(g.reap(0).is_some_and(|n| n >= 12 + 342) && g.ram.read(g.at(2), 12 + 43)[12 + 42] == 2);
-    // No buffer posted: the frame is dropped, nothing breaks.
-    // SAFETY: a valid buffer of 60 bytes.
-    assert_eq!(unsafe { libc::send(wire_fd, seen.as_ptr().cast(), 60, 0) }, 60);
-    std::thread::sleep(Duration::from_millis(virtio_net::DATA_WAIT_MS * 2)); // its wait for a buffer is over
-    assert_eq!(g.reap(0), None);
-    // A data frame that finds the ring full waits for the guest's kick of the receive queue (2026-11-23): a buffer
-    // posted 5 ms later takes it; the receive function says whether the guest got the frame.
+    // A data frame that finds the ring empty waits for the guest's kick of the receive queue (2026-11-23): a buffer
+    // posted once the wait has begun takes it; the receive function says whether the guest got the frame.
     let slot1 = g.slot(1);
+    let _ = virtio_net::take_ring_waits(); // nothing has waited yet: the counts below are this frame's alone
     std::thread::scope(|s| {
         let rx = Arc::clone(&guest_rx);
         let data = seen;
         let handle = s.spawn(move || rx(&data[..60]));
+        // The frame must be in its wait before the buffer goes up: a spawned thread on a loaded host can start
+        // after a fixed sleep, take the buffer without ever waiting, and leave the longest wait below at 0.
+        for _ in 0..100 {
+            if virtio_net::ring_waits().0 != 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         std::thread::sleep(Duration::from_millis(5));
         g.drv.post(0, &[(slot1, 2048, true)]);
         assert!(handle.join().unwrap(), "the guest got the frame");
@@ -547,6 +551,12 @@ fn net_device() {
     let t0 = Instant::now();
     assert!(!guest_rx(&seen[..60]), "no buffer: dropped after the wait");
     assert!(t0.elapsed() >= Duration::from_millis(virtio_net::DATA_WAIT_MS - 2));
+    // No buffer posted: the frame is dropped, nothing breaks (through the backend's own receive thread, after the
+    // waits above: a wait of its own must not be able to hide the one that got the buffer from the counts below).
+    // SAFETY: a valid buffer of 60 bytes.
+    assert_eq!(unsafe { libc::send(wire_fd, seen.as_ptr().cast(), 60, 0) }, 60);
+    std::thread::sleep(Duration::from_millis(virtio_net::DATA_WAIT_MS * 2)); // its wait for a buffer is over
+    assert_eq!(g.reap(0), None);
     let (waited, longest_us) = virtio_net::take_ring_waits();
     assert!(waited >= 2 && longest_us >= 3000, "{waited} {longest_us}");
     // A frame of the Wi-Fi station's own type (0x88b5) is not dropped at once: it waits for a buffer. One posted 10 ms
