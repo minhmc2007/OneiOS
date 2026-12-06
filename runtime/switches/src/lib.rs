@@ -11,6 +11,8 @@
 //!
 //! A new switch is a row here (and its key in xnuhost's parser, and its row in docs/switches.md), in one commit.
 
+pub mod identity;
+
 /// Where a switch is written: its own `key=value` line of xnuhost.conf, or a word of its `boot-args-add=` line (a
 /// kernel or plug-in switch, read by the guest from the boot arguments).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +270,18 @@ pub const SWITCHES: &[Switch] = &[
         "Lowest GPU level when iOS display is off",
         "1: hold KGSL at its lowest clock while iOS's display is off so standby wakes do not boost the GPU. 0: leave the \
          render server at the governor's choice (as before).",
+    ),
+    text(
+        conf("cpu-ui-hold-ms", Kind::Int { min: 0, max: 10000 }, "0", None),
+        "CPU",
+        "Interactive CPU hold",
+        "Milliseconds an idle vCPU keeps the clamp of its last interactive turn. 0 drops the clamp at idle entry.",
+    ),
+    text(
+        conf("frame-gap-probe", BOOL, "0", None),
+        "CPU",
+        "Frame gap accounting",
+        "Report vCPU activity and host runqueue wait between consecutive display flushes.",
     ),
     text(
         conf("gpu-blob-entries", Kind::Int { min: 16384, max: 65532 }, "65532", Some("16384")),
@@ -737,6 +751,15 @@ pub const SWITCHES: &[Switch] = &[
         "Silence speaker volume steps 0..N to gain 0 (e.g. 12 silences slider 0 on routes that stop at -58 dB). 0: \
          only step 0 is silent.",
     ),
+    Switch {
+        line: false,
+        ..text(
+            arg("oneios-app-stage", Kind::Int { min: 0, max: 2 }, "0", None),
+            "Apps",
+            "System app maintenance",
+            "1: prepare stock apps for an upgrade. 2: rebuild stock app registrations. 0: regular boot.",
+        )
+    },
     text(
         arg("oneios-gpu-role", BOOL, "0", None),
         "GPU",
@@ -916,6 +939,15 @@ pub const KEYS: &[Key] = &[
     key("camera-vm", Kind::Choice(&["hide", "show"])),
     key("camera-model", Kind::Text { max_len: 16 }),
     flag("bridges"),
+    key("keystore-tee-alias", Kind::Text { max_len: 48 }),
+    // The device-identity profile (identity.rs, docs/userland.md "The device identity"): unset = no property, as before.
+    // max_len is exclusive: one more than the longest value identity.rs accepts (serial/MLB 20, IMEI 15, ECID 0x+16).
+    key("identity-serial", Kind::Text { max_len: 21 }),
+    key("identity-mlb", Kind::Text { max_len: 21 }),
+    key("identity-imei", Kind::Text { max_len: 16 }),
+    key("identity-ecid", Kind::Text { max_len: 19 }),
+    key("identity-model", Kind::Text { max_len: 16 }),
+    key("identity-udid-version", Kind::Choice(&["off", "2"])),
     key("clusters", Kind::Text { max_len: 9 }),
     key("wifi", Kind::Choice(&["auto", "off", "tap", "cell", "sim"])),
     key("bluetooth", Kind::Choice(&["auto", "virtual", "hidl", "sim"])),
@@ -932,6 +964,7 @@ pub const KEYS: &[Key] = &[
     int("task-trim-idle", 1, 86400),
     flag("thermal-cap"),
     int("thermal-cap-dwell-ms", 0, 600000),
+    int("thermal-cap-uclamp-max", 0, 1023),
     int("gpu-anim-hold-ms", 0, 10000),
     int("ram-tasks-awake", 0, 4096),
     sized("ram-task-idle-cost"),
@@ -1170,6 +1203,22 @@ pub fn size(value: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalog takes the longest value identity.rs accepts (a 15-digit IMEI was refused as "text shorter than
+    /// 15 bytes" on 2026-12-05) and refuses one byte more.
+    #[test]
+    fn identity_keys_take_their_longest_values() {
+        for (name, longest) in [
+            ("identity-serial", "A".repeat(20)),
+            ("identity-mlb", "B".repeat(20)),
+            ("identity-imei", "352099001761481".to_owned()),
+            ("identity-ecid", format!("0x{}", "f".repeat(16))),
+        ] {
+            let rule = key_named(name).unwrap().rule();
+            assert_eq!(check(&rule, &longest), Ok(()), "{name}");
+            assert!(check(&rule, &format!("{longest}0")).is_err(), "{name}: one byte more");
+        }
+    }
 
     #[test]
     fn every_switch_is_whole() {

@@ -11,6 +11,7 @@ pub mod cpu;
 pub mod cycle;
 pub mod devices;
 pub mod hw;
+pub mod identity;
 pub mod host;
 pub mod kb;
 pub mod local;
@@ -168,6 +169,8 @@ pub enum Command {
     },
     /// The sha256 of the staged kernel.kc, its hash list, manifest.json, data.seed's line, xnuhost.conf and the runtime
     Sums,
+    /// Save the staged kernel and its hash list to a new rollback directory
+    PullKernel { dir: String },
     /// Check that the staged manifest.json lists the staged files (image.sha256), as xnuhost will; `switch` runs it first (read only)
     ImageCheck,
     /// The phone's manifest.json with the entries of DIR's files (kernel.kc, kernel.kc.hashes, ... at their paths in the
@@ -188,12 +191,24 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfCommand,
     },
+    /// The device-identity profile of the session config, like a Hackintosh's SMBIOS (docs/userland.md "The device
+    /// identity"): the serial, MLB, IMEI, ECID and udid-version xnuhost puts in the guest's device tree for ADI and
+    /// MobileGestalt. show, generate (a made-up serial and MLB), imei --from-phone (the phone's own), clear
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
+    /// Prepare stock system apps for an upgrade or rebuild their registrations after one
+    SystemApps {
+        #[command(subcommand)]
+        command: SystemAppsCommand,
+    },
     /// Stage a boot addon (`ios addon`'s: the Metal plug-in, the capture plug-in) as image/kernel.kc.gpuaddon with the
     /// phone's owner-trust.json plus its CDHashes and a manifest for both: the kernel writes it into the Data store at the
     /// next boot (hosted 0031, 0090), no new seed. --remove: no addon at the next boot
     Addon {
         /// The addon (NGPUADD2)
-        #[arg(required_unless_present = "remove")]
+        #[arg(required_unless_present_any = ["remove", "backup"])]
         file: Option<String>,
         /// Its CDHashes, `CDHASH NAME` lines (default: FILE.cdhashes)
         #[arg(long)]
@@ -201,6 +216,9 @@ pub enum Command {
         /// Take the staged addon away (owner-trust.json is left as it is)
         #[arg(long, conflicts_with_all = ["file", "cdhashes"])]
         remove: bool,
+        /// Save the staged addon and owner trust file in a new rollback directory
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["file", "cdhashes", "remove"])]
+        backup: Option<String>,
     },
     /// Copy the Data store (data.img) from the phone in chunks, each checked against the phone's sha256, zero runs
     /// as holes; a copy that stopped goes on where it stopped (OUT.part, OUT.part.progress); no session may be open
@@ -255,6 +273,16 @@ pub enum Command {
 }
 
 #[derive(clap::Subcommand)]
+pub enum SystemAppsCommand {
+    /// Prepare the staged image's stock apps for Apple's migrator on the next boot (requires hosted patch 0123)
+    PrepareUpgrade,
+    /// Request a LaunchServices registration rebuild on the next boot (requires hosted patch 0123)
+    Restore,
+    /// Clear the request after booting and checking the apps
+    Clear,
+}
+
+#[derive(clap::Subcommand)]
 pub enum ConfCommand {
     /// Print STAGE/config/xnuhost.conf (read-only; works beside an open session)
     Show,
@@ -277,6 +305,37 @@ pub enum ConfCommand {
         names: Vec<String>,
     },
     /// Remove STAGE/config/xnuhost.conf so image/host defaults apply
+    Clear,
+}
+
+#[derive(clap::Subcommand)]
+pub enum IdentityCommand {
+    /// The identity-* keys of STAGE/config/xnuhost.conf, the ECID and the UDID it gives, and the phone's own IMEI
+    /// (read only; values masked to their last four characters unless --reveal)
+    Show {
+        /// Print the values whole (they stay in this terminal)
+        #[arg(long)]
+        reveal: bool,
+    },
+    /// A made-up serial (10 characters) and MLB (17) from this machine's random source, and identity-udid-version=2,
+    /// into the session config (never a real device's: whether Apple's servers take them is Apple's decision)
+    Generate {
+        /// Replace a serial or MLB the session config has already (iOS then sees another device)
+        #[arg(long)]
+        force: bool,
+        /// Leave identity-udid-version as it is
+        #[arg(long)]
+        no_udid: bool,
+    },
+    /// identity-imei=: the phone's own IMEI (--from-phone: Android's phone service as root, getDeviceId) or VALUE;
+    /// 15 digits with a valid Luhn check digit
+    Imei {
+        #[arg(conflicts_with = "from_phone", required_unless_present = "from_phone")]
+        value: Option<String>,
+        #[arg(long)]
+        from_phone: bool,
+    },
+    /// Remove every identity-* key (the device tree as before the profile)
     Clear,
 }
 
@@ -326,7 +385,7 @@ pub enum BacklightCommand {
 
 #[derive(clap::Args)]
 pub struct LogArgs {
-    /// Which log: xnuhost (default, session/ or Treble logs/), treble-init, switch, return, outcome, display, watchdog, usb, or logs/xnuhost-<epoch>.log
+    /// Which log: xnuhost (default, session/ or Treble logs/), treble-init, switch, return, outcome, display, bootui, watchdog, usb, or logs/xnuhost-<epoch>.log
     #[arg(long, default_value = "xnuhost")]
     file: String,
     /// The named logs with their sizes, and the earlier sessions' (the fork's `oneios_root.sh logs`)
@@ -438,6 +497,7 @@ pub fn main(cli: Cli) -> i32 {
         Command::Backlight { command: BacklightCommand::Set { level } } => Adb::connect(serial).and_then(|adb| session::backlight_set(&adb, level)),
         Command::Stage { kind, dir } => Adb::connect(serial).and_then(|adb| phone::stage(&adb, &kind, &dir)),
         Command::Sums => Adb::connect(serial).and_then(|adb| phone::sums_text(&adb).map(|text| print!("{text}"))),
+        Command::PullKernel { dir } => Adb::connect(serial).and_then(|adb| phone::pull_kernel(&adb, &dir)),
         Command::ImageCheck => Adb::connect(serial).and_then(|adb| {
             adb.need_root()?;
             phone::image_check(&adb).map(|n| println!("image: manifest.json and the {n} files it lists agree"))
@@ -462,10 +522,18 @@ pub fn main(cli: Cli) -> i32 {
             }
             ConfCommand::Clear => phone::conf_clear(&adb),
         }),
-        Command::Addon { file, cdhashes, remove } => Adb::connect(serial).and_then(|adb| match (remove, file) {
-            (true, _) => phone::addon_remove(&adb),
-            (false, Some(f)) => phone::addon_cmd(&adb, &f, cdhashes.as_deref()),
-            (false, None) => Err(anyhow::anyhow!("phone addon FILE, or phone addon --remove")),
+        Command::Identity { command } => Adb::connect(serial).and_then(|adb| match command {
+            IdentityCommand::Show { reveal } => identity::show(&adb, reveal),
+            IdentityCommand::Generate { force, no_udid } => identity::generate(&adb, force, !no_udid),
+            IdentityCommand::Imei { value, from_phone } => identity::imei(&adb, value.as_deref(), from_phone),
+            IdentityCommand::Clear => identity::clear(&adb),
+        }),
+        Command::SystemApps { command } => Adb::connect(serial).and_then(|adb| phone::system_apps(&adb, command)),
+        Command::Addon { file, cdhashes, remove, backup } => Adb::connect(serial).and_then(|adb| match (remove, backup, file) {
+            (true, _, _) => phone::addon_remove(&adb),
+            (false, Some(dir), _) => phone::addon_backup(&adb, &dir),
+            (false, None, Some(f)) => phone::addon_cmd(&adb, &f, cdhashes.as_deref()),
+            (false, None, None) => Err(anyhow::anyhow!("phone addon FILE, --backup DIR or --remove")),
         }),
         Command::PullLog { out_dir, boot, keep } => Adb::connect(serial).and_then(|adb| pulllog::pull_log(&adb, &out_dir, &boot, keep)),
         Command::PullData { out, chunk, retries, backoff, stall, verify, restart, ioslog } => Adb::connect(serial).and_then(|adb| {

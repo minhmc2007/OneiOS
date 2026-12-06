@@ -426,6 +426,47 @@ pub fn heap_runs(ram_phys: u64, ram_size: u64, entries: &[Entry]) -> Result<Vec<
     Ok(runs)
 }
 
+/// Guard space at the start of `drm-host-pool` (never allocated to host blobs).
+pub const POOL_GUARD: u64 = 2 << 20;
+
+/// First-fit page-granular free-list allocator over `drm-host-pool` past [`POOL_GUARD`].
+/// Shared by `gpu3d_kgsl_svm` and `gpu3d_amdgpu`.
+pub struct Pool {
+    free: Vec<(u64, u64)>,
+}
+
+impl Pool {
+    pub fn new(size: u64) -> Pool {
+        Pool { free: if size > POOL_GUARD { vec![(POOL_GUARD, size - POOL_GUARD)] } else { Vec::new() } }
+    }
+
+    pub fn alloc(&mut self, size: u64) -> Option<u64> {
+        let size = size.checked_add(0xfff)? & !0xfff;
+        let i = self.free.iter().position(|&(_, s)| s >= size)?;
+        let (off, s) = self.free[i];
+        if s == size {
+            self.free.remove(i);
+        } else {
+            self.free[i] = (off + size, s - size);
+        }
+        Some(off)
+    }
+
+    pub fn release(&mut self, off: u64, size: u64) {
+        let Some(size) = size.checked_add(0xfff).map(|v| v & !0xfff) else { return };
+        let i = self.free.partition_point(|&(o, _)| o < off);
+        self.free.insert(i, (off, size));
+        if i + 1 < self.free.len() && self.free[i].0 + self.free[i].1 == self.free[i + 1].0 {
+            self.free[i].1 += self.free[i + 1].1;
+            self.free.remove(i + 1);
+        }
+        if i > 0 && self.free[i - 1].0 + self.free[i - 1].1 == self.free[i].0 {
+            self.free[i - 1].1 += self.free[i].1;
+            self.free.remove(i);
+        }
+    }
+}
+
 /// A borrowed view of chunks, for an attach.
 pub fn chunk_views(chunks: &[Chunk]) -> Vec<(BorrowedFd<'_>, u64)> {
     use std::os::fd::AsFd;
@@ -466,5 +507,23 @@ mod tests {
         ] {
             assert_eq!(heap_runs(0x8_0000_0000, 0x1_0000, &e), Err(Errno(libc::EINVAL)), "{e:?}");
         }
+    }
+
+    #[test]
+    fn pool_alloc_release_and_coalesce() {
+        let mut pool = Pool::new(POOL_GUARD + 0x4000);
+        let a = pool.alloc(1).unwrap();
+        let b = pool.alloc(0x1000).unwrap();
+        let c = pool.alloc(0x2000).unwrap();
+        assert_eq!((a, b, c), (POOL_GUARD, POOL_GUARD + 0x1000, POOL_GUARD + 0x2000));
+        assert_eq!(pool.alloc(0x1000), None);
+        // Release out of order and verify full coalescing.
+        pool.release(a, 1);
+        pool.release(c, 0x2000);
+        pool.release(b, 0x1000);
+        assert_eq!(pool.alloc(0x4000), Some(POOL_GUARD));
+        assert_eq!(pool.alloc(u64::MAX), None);
+        // Pool smaller than or equal to guard has no allocatable space.
+        assert_eq!(Pool::new(POOL_GUARD).alloc(0x1000), None);
     }
 }

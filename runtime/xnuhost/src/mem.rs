@@ -172,10 +172,7 @@ pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
         }
     };
     let fd = if heap {
-        match dma_heap_buffer(len) {
-            Ok(fd) => fd,
-            Err(e) => return Err(e),
-        }
+        dma_heap_buffer(len)?
     } else {
         // Inherited by the task factory: no CLOEXEC. Sealable, and sealed against shrinking once it has its size:
         // udmabuf, which turns the guest's pages into the dma-bufs the GPU imports (gpu3d), takes no other memfd.
