@@ -922,7 +922,7 @@ pub const KEYS: &[Key] = &[
     int("corner-radius", 0, 200),
     int("artwork-subtype", 0, 10000),
     flag("ios16-fixup"),
-    key("ios16-serial", Kind::Text { max_len: 12 }),
+    key("ios16-serial", Kind::Text { max_len: 20 }),
     Key { many: true, ..key("text-fixup", Kind::Text { max_len: 160 }) },
     flag("input"),
     flag("display-direct"),

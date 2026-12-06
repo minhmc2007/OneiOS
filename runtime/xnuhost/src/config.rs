@@ -718,9 +718,9 @@ pub struct Config {
     pub artwork_subtype: u32,
     /// the iOS 16.5 (20F66) text fixups (ios16_fixups: CoreImage's OpenGL ES fallback answers no context): on by default
     pub ios16_fixup: bool,
-    /// ios16-serial=: the serial number an iOS 16.5 guest shows (Settings > General > About), 11 characters of A-Z and
-    /// 0-9; ONEIOS16A56 (IOS16_SERIAL) unless a host row or the configuration names another (the Galaxy A55's row:
-    /// ONEIOS16A55).
+    /// ios16-serial=: the serial number an iOS 16.5 guest shows (Settings > General > About), 8 to 20 characters of
+    /// A-Z and 0-9; ONEIOS16A56 (IOS16_SERIAL) unless a host row or the configuration names another (the Galaxy A55's
+    /// row: ONEIOS16A55).
     pub ios16_serial: String,
     pub text_fixups: TextFixups,
     /// read /dev/input
@@ -1021,8 +1021,8 @@ fn named<T>(parsed: Option<T>) -> Result<T, BadSetting> {
     parsed.ok_or(BadSetting)
 }
 
-/// ios16-serial=: 11 characters of A-Z and 0-9, the layout XNU's IODTPlatformExpert reads (the loader's
-/// serial_number_property refuses any other text).
+/// ios16-serial=: 8 to 20 characters of A-Z and 0-9, the loader's serial_number_property rule (the plain text,
+/// NUL-padded to 32 bytes).
 fn ios16_serial_ok(value: &str) -> bool {
     xnuloader::machine::serial_number_property(value).is_some()
 }
@@ -3048,7 +3048,7 @@ pub const IOS16_PRODUCT_ID: [u8; 20] = [
 ];
 
 /// The serial number an iOS 16.5 guest shows (Settings > General > About): OneiOS's own, made up, the same on every
-/// phone; never an Apple serial. 11 characters, the most XNU's IODTPlatformExpert gives from serial-number.
+/// phone; never an Apple serial.
 pub const IOS16_SERIAL: &str = "ONEIOS16A56";
 
 /// xh_panel_native: the panel's native mode among the modes of its connector: the largest, at its highest refresh
