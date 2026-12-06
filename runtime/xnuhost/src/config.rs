@@ -2426,6 +2426,7 @@ fn device_key(key: &str) -> bool {
             | "ram-tasks-awake"
             | "ram-task-cost"
             | "ram-session-reserve"
+            | "ram-heap"
             | "sensors-hz"
     ) || key.starts_with("hw-backend")
 }
