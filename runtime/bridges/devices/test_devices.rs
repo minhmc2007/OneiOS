@@ -14,7 +14,7 @@ use crate::proto::actuator::{oa_period, OaState, OA_IMPACT, OA_NONE, OA_STOP, OA
 use crate::proto::*;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use xh_core::bytes::le;
 use xh_core::mmio::MmioDevice;
@@ -22,6 +22,14 @@ use xh_core::virtio::testing::{install, Driver, GuestRam, RING_BYTES};
 
 const QN: u16 = 16;
 const BUF: usize = 0x10000; // the buffers after the rings of four queues
+
+/// Held by every test that creates a bridge: request_shutdown() asks the bridge the device's global ACTIVE points
+/// at, the one created last (in a session there is one bridge; the tests run in parallel, and without this lock
+/// another test's create between one test's create and its request_shutdown would take the ask instead of it).
+fn bridge_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A guest: its memory (rings, then buffers) and its driver.
 struct Guest {
@@ -121,6 +129,7 @@ impl HciBackend for FakeRadio {
 #[test]
 fn bridge_device() {
     let _env = env_lock();
+    let _bridge = bridge_lock();
     std::env::remove_var("ONEIOS_HAPTIC_NATIVE_IMPACTS");
     crate::haptics::set_native_impacts(None);
     let tmp = TempDir::new("bridge-dev");
@@ -277,6 +286,7 @@ fn send_pcm_periods(g: &mut Guest, haptic: &Haptic, actuator: &mut OaState, peri
 #[test]
 fn bridge_native_impacts() {
     let _env = env_lock();
+    let _bridge = bridge_lock();
     std::env::set_var("ONEIOS_HAPTIC_NATIVE_IMPACTS", "1");
     crate::haptics::set_native_impacts(None);
     let (backend, motor) = FakeMotor::new(Motor { impact_ms: 400, ..Motor::default() });
@@ -361,6 +371,7 @@ fn bridge_native_impacts() {
 #[test]
 fn bridge_battery() {
     let _settings = crate::hw::settings_lock();
+    let _bridge = bridge_lock();
     let tmp = TempDir::new("bridge-battery");
     let node = |rel: &str, text: &str| {
         tmp.put(&format!("power_supply/{rel}"), text);
@@ -424,6 +435,7 @@ fn bridge_battery() {
 #[test]
 fn bridge_brightness() {
     let _settings = crate::hw::settings_lock();
+    let _bridge = bridge_lock();
     let tmp = TempDir::new("bridge-bright");
     tmp.put("backlight/panel/max_brightness", "510\n");
     let node = tmp.put("backlight/panel/brightness", "100\n");
@@ -768,6 +780,7 @@ fn bridge_advertises_only_a_ready_keystore_and_returns_framing_errors() {
     use xh_core::fd;
 
     let _env = env_lock();
+    let _bridge = bridge_lock();
     let (host, helper) = fd::socket_pair(libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC).unwrap();
     fd::send_with_fds(helper.as_fd(), &[IoSlice::new(KEYSTORE_READY)], &[], libc::MSG_NOSIGNAL).unwrap();
     let link = Link::connect(host, Duration::from_secs(1)).unwrap();
