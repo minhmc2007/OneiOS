@@ -102,7 +102,7 @@ fn capture(weak: Weak<Virtio<SndDevice>>, backend: Arc<dyn AudioBackend>, gen: A
                     }
                 } else if channels == 2 {
                     let mut out = [0u8; PERIOD_FRAMES * 4];
-                    for (dst, &s) in out[..bytes].chunks_exact_mut(4).zip(&pcm[..frames]) {
+                    for (dst, &s) in out[..bytes].as_chunks_mut::<4>().0.iter_mut().zip(&pcm[..frames]) {
                         let le = s.to_le_bytes();
                         dst[0] = le[0];
                         dst[1] = le[1];
