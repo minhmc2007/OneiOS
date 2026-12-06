@@ -916,7 +916,7 @@ impl Amdgpu {
                     // K2: each resource's chunks, with its priority. ram-heap: every piece of a resource is the one
                     // shared import, so the list names each handle once (the priority the highest asked).
                     let mut list: Vec<BoListEntry> = Vec::new();
-                    for e in data.chunks_exact(8) {
+                    for e in data.as_chunks::<8>().0 {
                         let (res, prio) = (le::u32(e, 0), le::u32(e, 4));
                         let Some(o) = c.objects.get(&res) else { return bad(format!("BO list: no resource {res}")) };
                         for p in &o.pieces {
@@ -1436,7 +1436,7 @@ impl Gpu3d for Amdgpu {
         let name = String::from_utf8_lossy(name).into_owned();
         st.context_lines += 1;
         let k = st.context_lines;
-        if k <= 400 || k % 100 == 0 {
+        if k <= 400 || k.is_multiple_of(100) {
             (self.log)(
                 1,
                 &format!(

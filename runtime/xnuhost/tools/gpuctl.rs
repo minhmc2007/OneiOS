@@ -899,7 +899,7 @@ impl Gpu {
             // SAFETY: rsp_bounds_ok checked r.len() >= 4 and rsp_at + r.len() <= SHMEM_BYTES.
             unsafe { (rsp_mem as *mut u32).write_unaligned(r.len() as u32) };
         }
-        let words: Vec<u32> = req.0.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+        let words: Vec<u32> = req.0.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
         // SAFETY: the words' bytes.
         let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, words.len() * 4) };
         self.gpu.submit(ctx, bytes).map_err(|e| -e.0)?;
@@ -917,7 +917,7 @@ impl Gpu {
         let mut req = Req::new(CCMD_IOCTL_SIMPLE);
         req.u32(nr);
         req.0.extend_from_slice(payload);
-        while req.0.len() % 4 != 0 {
+        while !req.0.len().is_multiple_of(4) {
             req.0.push(0);
         }
         let mut rsp = vec![0u8; 8 + payload.len()];
@@ -950,7 +950,7 @@ fn pkt7(opcode: u32, count: u32) -> u32 {
 }
 
 fn format_va_size(bytes: u64) -> String {
-    if bytes >= 1 << 30 && bytes % (1 << 30) == 0 {
+    if bytes >= 1 << 30 && bytes.is_multiple_of(1 << 30) {
         format!("{} GiB", bytes >> 30)
     } else if bytes >= 1 << 20 {
         format!("{} MiB", bytes >> 20)

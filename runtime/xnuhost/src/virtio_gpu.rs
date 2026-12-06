@@ -207,18 +207,18 @@ fn convert(to: &mut [u8], from: &[u8], format: u32, pixels: usize) {
     match format {
         FMT_BGRA | FMT_BGRX => to.copy_from_slice(from),
         FMT_RGBA | FMT_RGBX => {
-            for (t, f) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+            for (t, f) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
                 t.copy_from_slice(&[f[2], f[1], f[0], f[3]]);
             }
         }
         FMT_ARGB | FMT_XRGB => {
-            for (t, f) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+            for (t, f) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
                 t.copy_from_slice(&[f[3], f[2], f[1], f[0]]);
             }
         }
         _ => {
             // ABGR, XBGR
-            for (t, f) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+            for (t, f) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
                 t.copy_from_slice(&[f[1], f[2], f[3], f[0]]);
             }
         }
@@ -1525,7 +1525,7 @@ impl Gpu {
         // first 32, then every 1024th.
         let refuse = |why: std::fmt::Arguments| {
             let k = BLOB_REFUSED.fetch_add(1, Ordering::Relaxed);
-            if k < 32 || k % 1024 == 0 {
+            if k < 32 || k.is_multiple_of(1024) {
                 logi!(
                     "virtio-gpu: blob {} of context {} refused ({} so far): mem {} flags {:#x}, {} bytes, {} entries: {}",
                     res,

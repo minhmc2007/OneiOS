@@ -1282,7 +1282,7 @@ fn display_mode() {
                 p.len() == 4
                     && p[0] == "dyld_shared_cache_arm64e.01"
                     && p[2].len() == p[3].len()
-                    && p[2].len() % 8 == 0,
+                    && p[2].len().is_multiple_of(8),
                 "{build}: {f}"
             );
         }
