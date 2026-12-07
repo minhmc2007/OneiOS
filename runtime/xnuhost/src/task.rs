@@ -10,7 +10,7 @@
 //! darlingserver over a socket. iOS's libsystem_kernel is Apple's and issues `svc #0x80` itself, so here the call is
 //! trapped (seccomp, SIGSYS) and the transport is a shared page and two futex words.
 
-use xnuhost_abi::{XsFilterInsn, XS_FILTER_MAX, XS_RAM_FDS_OFF};
+use xnuhost_abi::{XsFilterInsn, XS_FILTER_MAX};
 
 /// The hand-off's explicit spin defaults (spin-host, spin-task), in microseconds: docs/booter.md 2.6a has the
 /// measurement. When unset in config (`None`), bounded adaptive spin ([`ADAPTIVE_SPIN_US`]) activates only on
@@ -387,6 +387,8 @@ mod machine {
     use std::time::{Duration, Instant};
     use xh_core::sys::{errno, strerror};
     use xh_core::{loge, logi};
+    // the chunk descriptors' offset (XS_RAM_FDS_OFF) is this module's alone: the stub machine below has no RAM chunks
+    use xnuhost_abi::XS_RAM_FDS_OFF;
     use xnuhost_abi::*;
 
     const MAX_TASKS: usize = 1024;
