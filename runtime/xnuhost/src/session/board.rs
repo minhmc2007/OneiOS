@@ -349,7 +349,16 @@ impl Session {
                                                         // A direct display helper copies frames from the memfd: it maps the file from offset 0, which is m.head bytes
                                                         // below the window (mem.rs, fix-ram-hugepages), so the address of offset 0 is fd_phys, not phys. With phys,
                                                         // every page of a frame was read 16 KiB too low, from another guest page: the screen showed stripes.
-        display::set_ram(m.fd, m.fd_phys, m.head + m.size);
+        if m.chunks != 0 {
+            // ram-heap: the RAM is several dma-bufs, and the helper takes one file from its offset 0 (the first chunk
+            // only); xnuhost copies the frames itself (the helper never answers on the A55 anyway, docs/a55.md).
+            logi!(
+                "display: direct frames off: the guest's RAM is {} dma-bufs (ram-heap=1); xnuhost copies the frames",
+                m.chunks
+            );
+        } else {
+            display::set_ram(m.fd, m.fd_phys, m.head + m.size);
+        }
         self.boot_fb_pa = phys + window + pool_bytes + media_bytes;
         if mem::kva().is_ok() {
             let m = mem::state();
@@ -693,6 +702,8 @@ impl Session {
                         m.fd,
                         m.fd_phys,
                         m.head + m.size,
+                        &mem::chunk_fds(),
+                        crate::mem::RAM_CHUNK_SHIFT,
                         pool,
                         phys + window,
                         pool_bytes,

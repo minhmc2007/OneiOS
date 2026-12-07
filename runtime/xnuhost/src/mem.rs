@@ -1,23 +1,43 @@
 // SPDX-License-Identifier: MIT
 //! Port of mem.c. Guest RAM: one memfd, or on a host whose kernel's amdgpu cannot import a udmabuf (the Galaxy A55,
-//! docs/a55.md) one dma-buf from /dev/dma_heap/system (`ram-heap=1`). xnuhost maps all of it once (the kernel's
+//! docs/a55.md) several dma-bufs from /dev/dma_heap/system (`ram-heap=1`). xnuhost maps all of it once (the kernel's
 //! window, at the address the kernel runs at); each iOS task maps the pages XNU's pmap gives it, at the addresses iOS
-//! expects, from the same file. Shared memory between tasks is therefore two mappings of one offset.
+//! expects, from the same file (or the file's chunk). Shared memory between tasks is therefore two mappings of one
+//! offset.
+//!
+//! The dma-heap RAM is several dma-bufs, not one: the system heap's mmap walks its scatter-gather list page by page
+//! from the buffer's start, and on a phone that has run Android the heap's pages are 4 KiB (its high-order attempts
+//! fail), so mapping one page at `off` into one big buffer costs O(off / 4 KiB): measured on the A55, 3.9 us at the
+//! start of a 1 GiB buffer against 1.1 ms at 1000 MiB in, while a memfd's is 2.4 us anywhere. A task's maps are most
+//! of what a boot does, and the heap boot of 2026-12-06 was ten times slower for it. 16 MiB chunks bound every map
+//! to one chunk's list (a few microseconds at the far end, not a millisecond).
 //!
 //! The state (`g_mem`) is set once at the start and read everywhere (signal handlers included): atomics, read with
 //! [`state`].
 
 use std::os::fd::IntoRawFd;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use xh_core::sys::{errno, strerror};
 use xh_core::{loge, logi};
 use xnuhost_abi::{XH_PROT_EXEC, XH_PROT_READ, XH_PROT_WRITE};
 
 /// The memfd's first byte is physical address fd_phys = phys - head, head = phys mod 2 MiB (fix-ram-hugepages,
 /// 2026-11-15): file offsets and addresses are then congruent modulo 2 MiB, which a 2 MiB host page needs to be
-/// mapped with one entry. The memfd is HEAD_ROOM longer than the RAM for it; the head is mapped, never guest RAM.
+/// mapped with one entry. The file is HEAD_ROOM longer than the RAM for it; the head is mapped, never guest RAM.
 pub const HEAD_ROOM: u64 = 2 << 20;
+
+/// ram-heap=1: one dma-buf of the RAM is this big (the last is shorter). See the module's comment: the system heap's
+/// mmap cost grows with the offset into a buffer, and this bounds it to one chunk's pages.
+pub const RAM_CHUNK_SHIFT: u32 = 24;
+pub const RAM_CHUNK: u64 = 1 << RAM_CHUNK_SHIFT;
+
+/// The most chunks a RAM file has: 1024 x 16 MiB = 16 GiB, the stub's page of descriptors (stub.rs
+/// `XS_RAM_CHUNKS_MAX`).
+pub const RAM_CHUNKS_MAX: u32 = xnuhost_abi::XS_RAM_CHUNKS_MAX as u32;
+
+/// ram-heap: the chunks' descriptors, in order (-1: none). Read by [`chunk_fd`] and the renderer.
+static CHUNK_FDS: [AtomicI32; RAM_CHUNKS_MAX as usize] = [const { AtomicI32::new(-1) }; RAM_CHUNKS_MAX as usize];
 
 /// A set-up step failed (the RAM, the apertures, the vCPUs, the task factory, the prefault's thread); what went wrong
 /// is in the log already.
@@ -54,10 +74,13 @@ pub struct Mem {
     pub huge: bool,
     /// the RAM is a dma-buf from /dev/dma_heap/system (ram-heap=1), not a memfd
     pub heap: bool,
+    /// ram-heap: how many dma-bufs the RAM is (0 with a memfd); `fd` is the first
+    pub chunks: u32,
 }
 
 struct MemCell {
     fd: AtomicI32,
+    chunks: AtomicU32,
     host: AtomicU64,
     phys: AtomicU64,
     size: AtomicU64,
@@ -74,6 +97,7 @@ struct MemCell {
 
 static MEM: MemCell = MemCell {
     fd: AtomicI32::new(-1),
+    chunks: AtomicU32::new(0),
     host: AtomicU64::new(0),
     phys: AtomicU64::new(0),
     size: AtomicU64::new(0),
@@ -105,7 +129,24 @@ pub fn state() -> Mem {
         head: m.head.load(Relaxed),
         huge: m.huge.load(Relaxed),
         heap: m.heap.load(Relaxed),
+        chunks: m.chunks.load(Relaxed),
     }
+}
+
+/// ram-heap: the dma-buf of chunk `i` (-1 if there is none).
+pub fn chunk_fd(i: u32) -> i32 {
+    CHUNK_FDS.get(i as usize).map_or(-1, |f| f.load(Relaxed))
+}
+
+/// ram-heap: the RAM's chunk descriptors, in order (empty for a memfd). The renderer imports these (gpu3d_amdgpu).
+pub fn chunk_fds() -> Vec<i32> {
+    (0..state().chunks).map(chunk_fd).collect()
+}
+
+/// The length of chunk `i` of a file of `len` bytes: full chunks, the last what is left.
+pub fn chunk_len(len: u64, i: u32) -> u64 {
+    let at = u64::from(i) * RAM_CHUNK;
+    len.saturating_sub(at).min(RAM_CHUNK)
 }
 
 /// Host pointer for guest physical [pa, pa+len), None if not inside RAM (`xh_ram`; the devices' RAM hook).
@@ -141,7 +182,8 @@ const DMA_HEAP_IOCTL_ALLOC: u32 = xh_core::ioctl::iowr(b'H', 0, std::mem::size_o
 
 /// A dma-buf of `len` bytes from /dev/dma_heap/system (the generic system heap, s5e8845-dma-heap.dtsi; the Galaxy
 /// A55's only one). Its pages are allocated at once and never reclaimed; no CLOEXEC, so the task factory keeps it.
-/// Samsung's amdgpu calls the dma-buf ops' get_flags on an import, which a udmabuf has not (docs/a55.md).
+/// Samsung's amdgpu calls the dma-buf ops' get_flags on an import, which a udmabuf has not (docs/a55.md). The RAM is
+/// several of these ([`create`]); the GPU self-test's own buffer is one.
 pub fn dma_heap_buffer(len: u64) -> Result<i32, SetupFailed> {
     // SAFETY: a NUL-terminated path; no O_CREAT, so no mode.
     let dev = unsafe { libc::open(c"/dev/dma_heap/system".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
@@ -163,8 +205,8 @@ pub fn dma_heap_buffer(len: u64) -> Result<i32, SetupFailed> {
     Ok(a.fd as i32)
 }
 
-/// Creates the RAM file (before the task factory forks): size + HEAD_ROOM bytes. A memfd unless `heap` (then a
-/// dma-buf from the system dma-heap).
+/// Creates the RAM file (before the task factory forks): size + HEAD_ROOM bytes. A memfd unless `heap` (then
+/// ceil((size + HEAD_ROOM) / 16 MiB) dma-bufs from the system dma-heap, [`RAM_CHUNK`]).
 pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
     let len = match size.checked_add(HEAD_ROOM) {
         Some(v) => v,
@@ -173,8 +215,41 @@ pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
             return Err(SetupFailed);
         }
     };
-    let fd = if heap {
-        dma_heap_buffer(len)?
+    let (fd, chunks) = if heap {
+        let n = len.div_ceil(RAM_CHUNK);
+        if n == 0 || n > u64::from(RAM_CHUNKS_MAX) {
+            loge!(
+                "RAM of {} MiB in {} MiB dma-bufs: {} chunks, more than the {} the stub's page of descriptors holds",
+                size >> 20,
+                RAM_CHUNK >> 20,
+                n,
+                RAM_CHUNKS_MAX
+            );
+            return Err(SetupFailed);
+        }
+        let mut fds = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            match dma_heap_buffer(chunk_len(len, i as u32)) {
+                Ok(f) => {
+                    CHUNK_FDS[i as usize].store(f, Relaxed);
+                    fds.push(f);
+                }
+                Err(_) => {
+                    for f in fds {
+                        // SAFETY: a dma-buf this create made; the process is stopping anyway.
+                        unsafe { libc::close(f) };
+                    }
+                    return Err(SetupFailed);
+                }
+            }
+        }
+        logi!(
+            "RAM: {} MiB in {} dma-bufs of {} MiB (ram-heap=1; a task's page map walks one chunk's list, not the whole RAM's)",
+            size >> 20,
+            n,
+            RAM_CHUNK >> 20
+        );
+        (fds[0], n as u32)
     } else {
         // Inherited by the task factory: no CLOEXEC. Sealable, and sealed against shrinking once it has its size:
         // udmabuf, which turns the guest's pages into the dma-bufs the GPU imports (gpu3d), takes no other memfd.
@@ -198,11 +273,12 @@ pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
         if xh_core::fd::seal_shrink(unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }).is_err() {
             loge!("RAM: no shrink seal ({}): the GPU cannot import guest pages", strerror(errno()));
         }
-        fd
+        (fd, 0)
     };
     MEM.fd.store(fd, Relaxed);
     MEM.size.store(size, Relaxed);
     MEM.heap.store(heap, Relaxed);
+    MEM.chunks.store(chunks, Relaxed);
     Ok(())
 }
 
@@ -253,27 +329,65 @@ pub fn grow(new_size: u64) -> Result<(), SetupFailed> {
 /// offset agree modulo 2 MiB and, where shmem THP is on, Linux maps the window in 2 MiB entries.
 pub fn map(low21: u64, huge: bool) -> Result<(), SetupFailed> {
     let size = MEM.size.load(Relaxed);
-    let huge = huge && !MEM.heap.load(Relaxed); // a dma-buf's pages are already allocated: no THP advice
+    let chunks = MEM.chunks.load(Relaxed);
+    let heap = chunks != 0;
+    let huge = huge && !heap; // a dma-buf's pages are already allocated: no THP advice
     let head = low21 & 0x1f_ffff;
     let length = (head + size) as usize;
     let mut want = RAM_HINT;
     let mut p = libc::MAP_FAILED;
     for _ in 0..16 {
-        // SAFETY: a new shared mapping of the RAM memfd where nothing is mapped (MAP_FIXED_NOREPLACE).
-        p = unsafe {
-            libc::mmap(
-                want as usize as *mut _,
-                length,
-                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                libc::MAP_SHARED | crate::mem::MAP_FIXED_NOREPLACE,
-                MEM.fd.load(Relaxed),
-                0,
-            )
-        };
-        if p != libc::MAP_FAILED && p as u64 != want {
-            // SAFETY: our mapping, at the wrong place (an old kernel that ignores the flag).
-            unsafe { libc::munmap(p, length) };
-            p = libc::MAP_FAILED;
+        if heap {
+            // ram-heap: one dma-buf per chunk at its place in the window; the reservation is mapped over piece by piece.
+            let r = reserve(want, length as u64, true);
+            if r != libc::MAP_FAILED && r as u64 == want {
+                let mut ok = true;
+                for i in 0..chunks {
+                    let at = want + u64::from(i) * RAM_CHUNK;
+                    let clen = chunk_len(length as u64, i) as usize;
+                    // SAFETY: a slice of our PROT_NONE reservation (MAP_FIXED replaces it), whole chunks of the file.
+                    let c = unsafe {
+                        libc::mmap(
+                            at as usize as *mut _,
+                            clen,
+                            libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                            libc::MAP_SHARED | libc::MAP_FIXED,
+                            chunk_fd(i),
+                            0,
+                        )
+                    };
+                    if c == libc::MAP_FAILED {
+                        ok = false;
+                        break;
+                    }
+                }
+                // SAFETY: our reservation, and whatever chunks were mapped into it.
+                if !ok {
+                    unsafe { libc::munmap(r, length) };
+                } else {
+                    p = r;
+                }
+            } else if r != libc::MAP_FAILED {
+                // SAFETY: our reservation, at the wrong place (an old kernel that ignores the flag).
+                unsafe { libc::munmap(r, length) };
+            }
+        } else {
+            // SAFETY: a new shared mapping of the RAM memfd where nothing is mapped (MAP_FIXED_NOREPLACE).
+            p = unsafe {
+                libc::mmap(
+                    want as usize as *mut _,
+                    length,
+                    libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                    libc::MAP_SHARED | crate::mem::MAP_FIXED_NOREPLACE,
+                    MEM.fd.load(Relaxed),
+                    0,
+                )
+            };
+            if p != libc::MAP_FAILED && p as u64 != want {
+                // SAFETY: our mapping, at the wrong place (an old kernel that ignores the flag).
+                unsafe { libc::munmap(p, length) };
+                p = libc::MAP_FAILED;
+            }
         }
         if p != libc::MAP_FAILED {
             break;
@@ -389,23 +503,39 @@ pub fn kernel_map(va: u64, size: u64, prot: u32, phys: u64) -> i64 {
         .filter(|(x, _)| prot & x != 0)
         .fold(0, |p, (_, l)| p | l);
     // Populated in the same call: the kernel touches what it maps (a stack, a zone page), and each first touch was a
-    // Linux fault of its own on the vCPU (host-overhead, 2026-11-15).
-    // SAFETY: replaces pages inside the kernel's own reservation (checked above) with the RAM memfd's.
-    let at = unsafe {
-        libc::mmap(
-            va as usize as *mut _,
-            size as usize,
-            p,
-            libc::MAP_SHARED | libc::MAP_FIXED | libc::MAP_POPULATE,
-            m.fd,
-            (phys - m.fd_phys) as libc::off_t,
-        )
-    };
-    if at == libc::MAP_FAILED {
-        -(errno() as i64)
-    } else {
-        0
+    // Linux fault of its own on the vCPU (host-overhead, 2026-11-15). A dma-heap RAM (ram-heap=1) is several dma-bufs:
+    // one mmap each, at its place (mem.rs's comment: a chunk's mmap walks its own list only).
+    let mut done = 0u64;
+    while done < size {
+        let off = phys - m.fd_phys + done;
+        let (fd, delta, room) = if m.chunks != 0 {
+            let chunk = off >> RAM_CHUNK_SHIFT;
+            if chunk >= u64::from(m.chunks) {
+                return -(libc::EINVAL as i64);
+            }
+            let delta = off & (RAM_CHUNK - 1);
+            (chunk_fd(chunk as u32), delta, RAM_CHUNK - delta)
+        } else {
+            (m.fd, off, size - done)
+        };
+        let take = (size - done).min(room);
+        // SAFETY: replaces pages inside the kernel's own reservation (checked above) with the RAM file's or its chunk's.
+        let at = unsafe {
+            libc::mmap(
+                (va + done) as usize as *mut _,
+                take as usize,
+                p,
+                libc::MAP_SHARED | libc::MAP_FIXED | libc::MAP_POPULATE,
+                fd,
+                delta as libc::off_t,
+            )
+        };
+        if at == libc::MAP_FAILED {
+            return -(errno() as i64);
+        }
+        done += take;
     }
+    0
 }
 
 /// kernel_unmap: the range faults again. 0 or -errno.

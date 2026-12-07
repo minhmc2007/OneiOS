@@ -366,7 +366,7 @@ pub struct Piece {
     /// offset in the BO (the guest blob), which may start anywhere in the GEM object
     pub offset: u64,
     pub size: u64,
-    /// the context's one import of the RAM dma-buf: not closed per resource (the context's DRM file closes it)
+    /// the context's import of this chunk of the RAM dma-bufs: not closed per resource (the context's DRM file closes it)
     pub shared: bool,
 }
 
@@ -386,7 +386,7 @@ struct Metadata {
 enum Kind {
     /// A context's response shmem in the pool: its offset there and its size.
     Shmem { off: u64, size: u64 },
-    /// Guest pages: udmabufs, or (ram-heap) runs of the RAM dma-buf.
+    /// Guest pages: udmabufs, or (ram-heap) runs of the RAM's dma-bufs.
     Pages(Pages),
 }
 
@@ -414,8 +414,8 @@ struct Context {
     pending: HashMap<u32, GemNew>,
     amd: HashSet<u32>,
     rings: Vec<Ring>,
-    /// ram-heap: this context's one import of the RAM dma-buf
-    ram: Option<u32>,
+    /// ram-heap: this context's imports of the RAM's dma-bufs, by chunk (each imported once, on first use)
+    ram: HashMap<u32, u32>,
 }
 
 #[derive(Default)]
@@ -447,7 +447,10 @@ pub struct Amdgpu {
     ram_fd: RawFd,
     ram_phys: u64,
     ram_size: u64,
-    /// the RAM is a dma-buf (ram-heap): import it once per context, at the runs' offsets, instead of udmabufs
+    /// ram-heap: the RAM's dma-bufs (mem.rs's chunks) and their size's shift
+    ram_chunks: Vec<RawFd>,
+    chunk_shift: u32,
+    /// the RAM is a dma-buf (ram-heap): import its chunks once per context, at the runs' offsets, instead of udmabufs
     heap: bool,
     pool_host: usize,
     pool_size: u64,
@@ -482,9 +485,10 @@ impl Rsp {
 }
 
 impl Amdgpu {
-    /// The renderer over the guest's RAM memfd `ram_fd` (guest physical `ram_phys` at its offset 0, `ram_size`
-    /// bytes), its pool at guest physical `pool_pa` (`pool_size` bytes, mapped at `pool_host`), on the render node
-    /// `node`. Err(why) when the node is not amdgpu or cannot be probed.
+    /// The renderer over the guest's RAM `ram_fd` (`ram_phys` its file's guest physical at offset 0, `ram_size`
+    /// bytes); ram-heap: the RAM is `ram_chunks`, dma-bufs of `1 << chunk_shift` bytes each (mem.rs), imported once
+    /// per context. Its pool is at guest physical `pool_pa` (`pool_size` bytes, mapped at `pool_host`), on the render
+    /// node `node`. Err(why) when the node is not amdgpu or cannot be probed.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         dev: Arc<dyn Dev>,
@@ -492,6 +496,8 @@ impl Amdgpu {
         ram_fd: RawFd,
         ram_phys: u64,
         ram_size: u64,
+        ram_chunks: &[RawFd],
+        chunk_shift: u32,
         pool_host: *mut u8,
         pool_pa: u64,
         pool_size: u64,
@@ -511,8 +517,14 @@ impl Amdgpu {
         }
         let fences = fences::Waiter::new()?;
         let (chunk_bytes, chunk_runs) = gpu3d::udmabuf_limits();
-        let pages = if heap {
-            "guest pages in the RAM's dma-buf, imported once per context".to_owned()
+        let pages = if heap && chunk_shift == 0 {
+            "guest pages in the RAM's one dma-buf, imported once per context".to_owned()
+        } else if heap {
+            format!(
+                "guest pages in {} dma-bufs of {} MiB, each imported once per context",
+                ram_chunks.len(),
+                (1u64 << chunk_shift.min(63)) >> 20
+            )
         } else {
             format!("guest pages in udmabufs of up to {} MiB and {} runs", chunk_bytes >> 20, chunk_runs)
         };
@@ -551,6 +563,8 @@ impl Amdgpu {
             ram_fd,
             ram_phys,
             ram_size,
+            ram_chunks: ram_chunks.to_vec(),
+            chunk_shift,
             heap,
             pool_host: pool_host as usize,
             pool_size,
@@ -1211,17 +1225,18 @@ impl Amdgpu {
     }
 
     // ---- resources -------------------------------------------------------------------------------------------
-    /// The guest pages of a blob as this host imports them: udmabufs, or (ram-heap) runs of the RAM dma-buf.
+    /// The guest pages of a blob as this host imports them: udmabufs, or (ram-heap) runs of the RAM's dma-bufs.
     fn pages(&self, entries: &[Entry]) -> Result<Pages, Errno> {
         if self.heap {
-            gpu3d::heap_runs(self.ram_phys, self.ram_size, entries).map(Pages::Heap)
+            gpu3d::heap_runs(self.ram_phys, self.ram_size, self.chunk_shift, entries).map(Pages::Heap)
         } else {
             self.dev.chunks(self.ram_fd, self.ram_phys, self.ram_size, entries).map(Pages::Udma)
         }
     }
 
-    /// The BO's pieces in a context. ram-heap: the RAM dma-buf is imported once per context, and each run is a piece
-    /// at its offset in that import; the handle is shared, so close_obj leaves it to the context's DRM file.
+    /// The BO's pieces in a context. ram-heap: each of the RAM's dma-bufs is imported once per context (its chunks
+    /// on first use), and each run is a piece at its offset in that import; the handles are shared, so close_obj
+    /// leaves them to the context's DRM file.
     fn import_pages(&self, c: &mut Context, pages: &Pages) -> Result<Vec<Piece>, Errno> {
         match pages {
             Pages::Udma(chunks) => {
@@ -1244,23 +1259,22 @@ impl Amdgpu {
                 Ok(pieces)
             }
             Pages::Heap(runs) => {
-                let handle = match c.ram {
-                    Some(h) => h,
-                    None => {
-                        let h = prime_import(&*self.dev, Self::fd(c), self.ram_fd)?;
-                        c.ram = Some(h);
-                        h
-                    }
-                };
+                let mut pieces = Vec::with_capacity(runs.len());
                 let mut offset = 0;
-                Ok(runs
-                    .iter()
-                    .map(|r| {
-                        let p = Piece { handle, base: r.base, offset, size: r.size, shared: true };
-                        offset += r.size;
-                        p
-                    })
-                    .collect())
+                for r in runs {
+                    let handle = match c.ram.get(&r.chunk) {
+                        Some(&h) => h,
+                        None => {
+                            let fd = *self.ram_chunks.get(r.chunk as usize).ok_or(Errno(libc::EINVAL))?;
+                            let h = prime_import(&*self.dev, Self::fd(c), fd)?;
+                            c.ram.insert(r.chunk, h);
+                            h
+                        }
+                    };
+                    pieces.push(Piece { handle, base: r.base, offset, size: r.size, shared: true });
+                    offset += r.size;
+                }
+                Ok(pieces)
             }
         }
     }
@@ -1455,7 +1469,7 @@ impl Gpu3d for Amdgpu {
                 pending: HashMap::new(),
                 amd: HashSet::new(),
                 rings: vec![Ring::default(); self.probe.timelines as usize],
-                ram: None,
+                ram: HashMap::new(),
             },
         );
         Ok(())
@@ -1681,13 +1695,28 @@ pub fn open(
     ram_fd: RawFd,
     ram_phys: u64,
     ram_size: u64,
+    ram_chunks: &[RawFd],
+    chunk_shift: u32,
     pool_host: *mut u8,
     pool_pa: u64,
     pool_size: u64,
     heap: bool,
     log: LogFn,
 ) -> Result<Box<dyn Gpu3d>, String> {
-    let g = Amdgpu::open(Arc::new(System), node, ram_fd, ram_phys, ram_size, pool_host, pool_pa, pool_size, heap, log)?;
+    let g = Amdgpu::open(
+        Arc::new(System),
+        node,
+        ram_fd,
+        ram_phys,
+        ram_size,
+        ram_chunks,
+        chunk_shift,
+        pool_host,
+        pool_pa,
+        pool_size,
+        heap,
+        log,
+    )?;
     Ok(Box::new(g))
 }
 

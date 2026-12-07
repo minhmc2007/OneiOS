@@ -56,6 +56,8 @@ struct Rig {
     gpu: Amdgpu,
     ram: *mut u8,
     _fd: OwnedFd,
+    /// the other chunk fds of a chunked test (distinct files: one dma-buf imported twice is one handle)
+    _chunks: Vec<OwnedFd>,
     retired: Arc<Retired>,
 }
 
@@ -73,6 +75,12 @@ impl Rig {
     }
 
     fn open(stand: Arc<Stand>, heap: bool) -> Rig {
+        Self::open_chunks(stand, heap, 0, 1)
+    }
+
+    /// A rig whose RAM is `chunks` dma-bufs of `1 << shift` bytes (the stand-in imports its memfd as any of them; a test
+    /// for the chunk boundary). `shift` 0: the one file.
+    fn open_chunks(stand: Arc<Stand>, heap: bool, shift: u32, chunks: usize) -> Rig {
         let fd = xh_core::fd::sealed_memfd(c"test-ram", 0, RAM_BYTES).unwrap();
         // SAFETY: a shared map of our memfd, kept for the test's life.
         let ram = unsafe {
@@ -88,12 +96,21 @@ impl Rig {
         let pool = RAM_BYTES - POOL_BYTES;
         // SAFETY: inside the map.
         let host = unsafe { ram.add(pool as usize) };
+        // A test's RAM is the one memfd; as a dma-buf for heap, under the chunk fds it names (the stand-in only
+        // imports them, and one file imported twice is one handle: each chunk is a file of its own). 0: one file.
+        let mut extra: Vec<OwnedFd> = Vec::new();
+        for _ in 1..chunks {
+            extra.push(xh_core::fd::sealed_memfd(c"test-ram-chunk", 0, RAM_BYTES).unwrap());
+        }
+        let fds: Vec<RawFd> = std::iter::once(fd.as_raw_fd()).chain(extra.iter().map(AsRawFd::as_raw_fd)).collect();
         let gpu = Amdgpu::open(
             stand.clone(),
             NODE,
             fd.as_raw_fd(),
             RAM_PHYS,
             RAM_BYTES,
+            &fds,
+            shift,
             host,
             RAM_PHYS + pool,
             POOL_BYTES,
@@ -107,7 +124,7 @@ impl Rig {
             r.got.lock().unwrap().push((c, ring, f));
             r.cond.notify_all();
         }));
-        Rig { stand, gpu, ram, _fd: fd, retired }
+        Rig { stand, gpu, ram, _fd: fd, _chunks: extra, retired }
     }
 
     /// A context with its shmem (resource 100 + ctx); a Guest over it.
@@ -227,6 +244,8 @@ fn only_an_amdgpu_node_is_taken() {
         fd.as_raw_fd(),
         RAM_PHYS,
         RAM_BYTES,
+        &[fd.as_raw_fd()],
+        0,
         pool.as_mut_ptr(),
         RAM_PHYS + RAM_BYTES - POOL_BYTES,
         POOL_BYTES,
@@ -507,7 +526,25 @@ fn heap_mode_imports_the_ram_dma_buf_once_per_context() {
     assert_eq!(rig.stand.handles(rig.file(2)), 1);
     g.attach(2, 7, false).unwrap();
     assert_eq!(rig.stand.handles(rig.file(2)), 1, "the context's import stays");
-    assert!(said("guest pages in the RAM's dma-buf, imported once per context"));
+    assert!(said("guest pages in the RAM's one dma-buf, imported once per context"));
+}
+
+#[test]
+fn heap_chunks_are_imported_once_each_per_context() {
+    // 64 KiB chunks (shift 16); this rig's memfd stands in for each of the two (the stand-in imports any fd)
+    let rig = Rig::open_chunks(Stand::new("amdgpu", Chunks::PerSegment), true, 16, 2);
+    let g = &rig.gpu;
+    let _a = rig.ctx(1, "xnu:chunks");
+    // 4 KiB on each side of the first chunk's end: two runs, one in each chunk
+    let e = [Entry::new(RAM_PHYS + 0xf000, PAGE as u32), Entry::new(RAM_PHYS + 0x1_0000, PAGE as u32)];
+    g.create_blob(0, 21, gpu3d::BLOB_GUEST, gpu3d::BLOB_FLAG_GUEST_HANDLE, 0, 2 * PAGE, &e).unwrap();
+    let f = rig.file(1);
+    g.attach(1, 21, true).unwrap();
+    assert_eq!(rig.stand.handles(f), 2, "one import for each chunk the blob crosses");
+    // another blob in the same chunks: the context imports neither again
+    g.create_blob(0, 22, gpu3d::BLOB_GUEST, gpu3d::BLOB_FLAG_GUEST_HANDLE, 0, 2 * PAGE, &e).unwrap();
+    g.attach(1, 22, true).unwrap();
+    assert_eq!(rig.stand.handles(f), 2, "each chunk once per context");
 }
 
 // ---- VA maps across chunks ------------------------------------------------------------------------------------

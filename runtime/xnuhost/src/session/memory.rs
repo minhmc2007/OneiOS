@@ -17,8 +17,13 @@ use crate::ramfix::{self, Counters, Ramfix};
 /// The host at its lowest (low_watch): a new look at each 64 MiB further down.
 const LOW_STEP: u64 = 64 << 20;
 
-/// The memfd's held bytes (st_blocks: swapped pages count too).
+/// The RAM's held bytes (a memfd's st_blocks: swapped pages count too; a dma-heap RAM is every page of its whole size,
+/// allocated at create and never swapped; st_blocks of its first chunk would be only that chunk).
 fn held(fd: i32) -> Option<u64> {
+    let m = mem::state();
+    if m.heap {
+        return (fd >= 0 && m.size != 0).then_some(m.size);
+    }
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: fstat fills st for a descriptor; its result is checked before st is read.
     (fd >= 0 && unsafe { libc::fstat(fd, st.as_mut_ptr()) } == 0)
@@ -106,9 +111,12 @@ impl MemoryWatch {
             // The dma-heap's pages are allocated and unreclaimable from the start (config.rs ram-heap): iOS's RAM is
             // held as the rule asks, and there is nothing to prefault, lock or give back (mlock cannot pin PFNMAP).
             crate::hostcalls::update_info(|i| i.features |= XH_FEATURE_RAM_FIXED);
+            let m = mem::state();
             logi!(
-                "memory: the guest's RAM is one dma-buf from /dev/dma_heap/system (ram-heap=1): {} MiB allocated, never reclaimed; nothing to prefault or lock, free pages are not given back",
-                mem::state().size >> 20
+                "memory: the guest's RAM is {} dma-bufs of {} MiB from /dev/dma_heap/system (ram-heap=1): {} MiB allocated, never reclaimed; nothing to prefault or lock, free pages are not given back",
+                m.chunks,
+                mem::RAM_CHUNK >> 20,
+                m.size >> 20
             );
             return;
         }

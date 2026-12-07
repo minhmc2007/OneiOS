@@ -131,21 +131,35 @@ pub fn kgsl_open(
 }
 
 /// The amdgpu native context on the render node `node` (gpu3d_amdgpu.rs: the Galaxy A56's Xclipse), over the same
-/// RAM and pool as [`kgsl_open`]; `heap`: the RAM is a dma-heap dma-buf, imported once per context. Err(why) when the
-/// node is not amdgpu or cannot be probed.
+/// RAM and pool as [`kgsl_open`]; `heap`: the RAM is dma-heap dma-bufs (`ram_chunks`, in `chunk_shift` chunks), each
+/// imported once per context. Err(why) when the node is not amdgpu or cannot be probed.
 #[allow(clippy::too_many_arguments)]
 pub fn amdgpu_open(
     node: &str,
     ram_fd: RawFd,
     ram_phys: u64,
     ram_size: u64,
+    ram_chunks: &[RawFd],
+    chunk_shift: u32,
     pool_host: *mut u8,
     pool_pa: u64,
     pool_size: u64,
     heap: bool,
     log: LogFn,
 ) -> Result<Box<dyn Gpu3d>, String> {
-    crate::gpu3d_amdgpu::open(node, ram_fd, ram_phys, ram_size, pool_host, pool_pa, pool_size, heap, log)
+    crate::gpu3d_amdgpu::open(
+        node,
+        ram_fd,
+        ram_phys,
+        ram_size,
+        ram_chunks,
+        chunk_shift,
+        pool_host,
+        pool_pa,
+        pool_size,
+        heap,
+        log,
+    )
 }
 
 // ---- guest pages as dma-bufs (/dev/udmabuf)---------------------------------------------------------------------------
@@ -177,15 +191,17 @@ pub struct Chunk {
     pub size: u64,
 }
 
-/// A run of guest pages inside the RAM dma-buf (ram-heap): its offset there and its length.
+/// A run of guest pages inside the RAM dma-bufs (ram-heap): its chunk, its offset in that chunk's dma-buf, and its
+/// length. One guest range may cross a chunk boundary and become two runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {
+    pub chunk: u32,
     pub base: u64,
     pub size: u64,
 }
 
 /// The guest pages of a resource as the renderer imports them: one udmabuf per chunk, or (ram-heap) the runs of the
-/// RAM dma-buf itself, which a context imports once.
+/// RAM's dma-bufs, each imported once per context.
 #[derive(Debug)]
 pub enum Pages {
     Udma(Vec<Chunk>),
@@ -398,9 +414,11 @@ pub fn udmabuf(ram_fd: RawFd, ram_phys: u64, ram_size: u64, entries: &[Entry]) -
     Ok(chunks.pop().unwrap().fd)
 }
 
-/// The guest pages of a blob inside the RAM dma-buf (ram-heap): each segment's offset there (`addr - ram_phys`), with
-/// adjacent segments joined. EINVAL for a segment outside the RAM or not whole pages, as [`udmabufs`].
-pub fn heap_runs(ram_phys: u64, ram_size: u64, entries: &[Entry]) -> Result<Vec<Run>, Errno> {
+/// The guest pages of a blob inside the RAM's dma-bufs (ram-heap): each segment's offset there (`addr - ram_phys`),
+/// with adjacent segments joined, then each run split at a chunk boundary (`chunk_shift`; mem.rs's RAM chunks): the
+/// renderer imports each chunk once per context and a run never names two.
+/// EINVAL for a segment outside the RAM or not whole pages, as [`udmabufs`].
+pub fn heap_runs(ram_phys: u64, ram_size: u64, chunk_shift: u32, entries: &[Entry]) -> Result<Vec<Run>, Errno> {
     if entries.is_empty() {
         return Err(Errno(libc::EINVAL));
     }
@@ -415,12 +433,25 @@ pub fn heap_runs(ram_phys: u64, ram_size: u64, entries: &[Entry]) -> Result<Vec<
             return Err(Errno(libc::EINVAL));
         }
     }
-    let mut runs: Vec<Run> = Vec::with_capacity(entries.len());
+    let mut joined: Vec<(u64, u64)> = Vec::with_capacity(entries.len());
     for e in entries {
         let base = e.addr - ram_phys;
-        match runs.last_mut() {
-            Some(r) if r.base + r.size == base => r.size += e.length as u64,
-            _ => runs.push(Run { base, size: e.length as u64 }),
+        match joined.last_mut() {
+            Some(r) if r.0 + r.1 == base => r.1 += e.length as u64,
+            _ => joined.push((base, e.length as u64)),
+        }
+    }
+    if chunk_shift == 0 {
+        return Ok(joined.into_iter().map(|(base, size)| Run { chunk: 0, base, size }).collect());
+    }
+    let chunk = 1u64 << chunk_shift;
+    let mut runs = Vec::with_capacity(joined.len());
+    for (mut base, mut size) in joined {
+        while size != 0 {
+            let take = size.min(chunk - (base & (chunk - 1)));
+            runs.push(Run { chunk: (base >> chunk_shift) as u32, base: base & (chunk - 1), size: take });
+            base += take;
+            size -= take;
         }
     }
     Ok(runs)
@@ -488,15 +519,36 @@ mod tests {
     }
 
     #[test]
-    fn heap_runs_are_offsets_into_the_ram_dma_buf() {
+    fn heap_runs_are_offsets_into_the_ram_dma_buf_chunks() {
+        // 64 KiB chunks (shift 16) keep the numbers small; chunk 0 is [0, 0x1_0000).
         let e = [Entry::new(0x8_0000_3000, 0x2000), Entry::new(0x8_0000_6000, 0x1000)];
         assert_eq!(
-            heap_runs(0x8_0000_0000, 0x1_0000, &e),
-            Ok(vec![Run { base: 0x3000, size: 0x2000 }, Run { base: 0x6000, size: 0x1000 }])
+            heap_runs(0x8_0000_0000, 0x1_0000, 16, &e),
+            Ok(vec![
+                Run { chunk: 0, base: 0x3000, size: 0x2000 },
+                Run { chunk: 0, base: 0x6000, size: 0x1000 }
+            ])
         );
         // adjacent segments join
         let e = [Entry::new(0x8_0000_3000, 0x1000), Entry::new(0x8_0000_4000, 0x2000)];
-        assert_eq!(heap_runs(0x8_0000_0000, 0x1_0000, &e), Ok(vec![Run { base: 0x3000, size: 0x3000 }]));
+        assert_eq!(
+            heap_runs(0x8_0000_0000, 0x1_0000, 16, &e),
+            Ok(vec![Run { chunk: 0, base: 0x3000, size: 0x3000 }])
+        );
+        // a run across a chunk boundary becomes one run in each chunk
+        let e = [Entry::new(0x8_0000_f000, 0x3000)];
+        assert_eq!(
+            heap_runs(0x8_0000_0000, 0x2_0000, 16, &e),
+            Ok(vec![
+                Run { chunk: 0, base: 0xf000, size: 0x1000 },
+                Run { chunk: 1, base: 0, size: 0x2000 }
+            ])
+        );
+        // without a chunk shift (a test's one dma-buf): chunk 0, the offset itself
+        assert_eq!(
+            heap_runs(0x8_0000_0000, 0x1_0000, 0, &e),
+            Ok(vec![Run { chunk: 0, base: 0xf000, size: 0x3000 }])
+        );
         // outside the RAM, not whole pages, empty
         for e in [
             vec![Entry::new(0x7_ffff_f000, 0x1000)],
@@ -505,7 +557,7 @@ mod tests {
             vec![Entry::new(0x8_0000_1000, 0x800)],
             vec![],
         ] {
-            assert_eq!(heap_runs(0x8_0000_0000, 0x1_0000, &e), Err(Errno(libc::EINVAL)), "{e:?}");
+            assert_eq!(heap_runs(0x8_0000_0000, 0x1_0000, 16, &e), Err(Errno(libc::EINVAL)), "{e:?}");
         }
     }
 

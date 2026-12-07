@@ -10,7 +10,7 @@
 //! darlingserver over a socket. iOS's libsystem_kernel is Apple's and issues `svc #0x80` itself, so here the call is
 //! trapped (seccomp, SIGSYS) and the transport is a shared page and two futex words.
 
-use xnuhost_abi::{XsFilterInsn, XS_FILTER_MAX};
+use xnuhost_abi::{XsFilterInsn, XS_FILTER_MAX, XS_RAM_FDS_OFF};
 
 /// The hand-off's explicit spin defaults (spin-host, spin-task), in microseconds: docs/booter.md 2.6a has the
 /// measurement. When unset in config (`None`), bounded adaptive spin ([`ADAPTIVE_SPIN_US`]) activates only on
@@ -964,6 +964,7 @@ mod machine {
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         if !mprotect(b, XS_TEXT_MAX, rw)
             || !mprotect(b + XS_CONFIG_OFF as usize, 0x1000, rw)
+            || !mprotect(b + XS_RAM_FDS_OFF as usize, 0x1000, rw)
             || !mprotect(b + XS_BOOTSTACK_OFF as usize, XS_BOOTSTACK_SIZE, rw)
         {
             loge!("tasks: stub region: {}", strerror(errno()));
@@ -983,6 +984,14 @@ mod machine {
         let cfg = unsafe { &mut *config };
         cfg.base = base;
         cfg.ram_fd = m.fd;
+        cfg.ram_chunk_shift = if m.chunks != 0 { crate::mem::RAM_CHUNK_SHIFT } else { 0 };
+        cfg.ram_chunks = m.chunks;
+        // The chunk descriptors, in the page after the config (the stub reads them from its own region's base).
+        // SAFETY: the page is ours and writable (above); the chunks were allocated before the factory forked.
+        let fds = (b as *mut u8).add(XS_RAM_FDS_OFF as usize) as *mut i32;
+        for i in 0..m.chunks {
+            unsafe { *fds.add(i as usize) = crate::mem::chunk_fd(i) };
+        }
         cfg.trap_fd = trap_fd;
         cfg.kick_signal = kick_signal() as u32;
         cfg.uid = c.task_uid.map_or(-1, |u| u as i32);
