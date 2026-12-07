@@ -993,6 +993,8 @@ mod machine {
         // were allocated before the factory forked.
         let fds = unsafe { (b as *mut u8).add(XS_RAM_FDS_OFF as usize) } as *mut i32;
         for i in 0..m.chunks {
+            // SAFETY: the i32 slot fds[i] is inside the descriptor page, made writable above; chunk_fd(i) is one of
+            // the descriptors the RAM allocated before the factory forked.
             unsafe { *fds.add(i as usize) = crate::mem::chunk_fd(i) };
         }
         cfg.trap_fd = trap_fd;

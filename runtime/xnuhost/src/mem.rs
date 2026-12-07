@@ -361,8 +361,8 @@ pub fn map(low21: u64, huge: bool) -> Result<(), SetupFailed> {
                         break;
                     }
                 }
-                // SAFETY: our reservation, and whatever chunks were mapped into it.
                 if !ok {
+                    // SAFETY: our reservation, and whatever chunks were mapped into it.
                     unsafe { libc::munmap(r, length) };
                 } else {
                     p = r;
