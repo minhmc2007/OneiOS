@@ -987,8 +987,9 @@ mod machine {
         cfg.ram_chunk_shift = if m.chunks != 0 { crate::mem::RAM_CHUNK_SHIFT } else { 0 };
         cfg.ram_chunks = m.chunks;
         // The chunk descriptors, in the page after the config (the stub reads them from its own region's base).
-        // SAFETY: the page is ours and writable (above); the chunks were allocated before the factory forked.
-        let fds = (b as *mut u8).add(XS_RAM_FDS_OFF as usize) as *mut i32;
+        // SAFETY: the page is inside the stub's region, which this process mapped and made writable above; the chunks
+        // were allocated before the factory forked.
+        let fds = unsafe { (b as *mut u8).add(XS_RAM_FDS_OFF as usize) } as *mut i32;
         for i in 0..m.chunks {
             unsafe { *fds.add(i as usize) = crate::mem::chunk_fd(i) };
         }
