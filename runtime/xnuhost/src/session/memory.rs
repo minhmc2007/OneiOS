@@ -212,11 +212,18 @@ impl MemoryWatch {
     /// (fix-ram-locked, 2026-11-15): while the whole RAM is locked nothing of it can be swapped, so nothing is read at
     /// all; with part of it locked the mincore covers only the rest.
     pub fn swap_watch(&mut self, config: &Config) {
+        let m = mem::state();
+        if m.heap {
+            // The system heap allocated every page at creation; the host cannot swap a dma-buf. mincore reads every
+            // page of a dma-buf's PFNMAP mapping as not resident (measured on the A55, 2026-12-07), so held -
+            // resident would be the whole RAM: the "the host swaps iOS's RAM" line said 2306 MiB one second into the
+            // first GPU boot.
+            return;
+        }
         let now = mono_s();
         if self.swap_last.is_some_and(|last| now - last < 5) {
             return;
         }
-        let m = mem::state();
         if self.all_locked(&m) {
             self.swap_last = None; // the next look (after a valve) starts afresh
             return;
@@ -376,9 +383,9 @@ impl MemoryWatch {
     }
 
     /// Every host-mem-log seconds (or `now`): what the host has left and how much of the guest's RAM it holds (the
-    /// memfd's pages that were touched), what the guest gave back with ram_discard, the guest's RAM the host swapped,
-    /// and the fixed RAM's state. The host's low-memory killer may end xnuhost when the host runs out: then the watcher
-    /// returns to One UI. Read only.
+    /// memfd's pages that were touched, or all of a dma-heap dma-buf), what the guest gave back with ram_discard, the
+    /// guest's RAM the host swapped, and the fixed RAM's state. The host's low-memory killer may end xnuhost when the
+    /// host runs out: then the watcher returns to One UI. Read only.
     pub fn host_memory_tick(&mut self, config: &Config, now: bool) {
         let t = mono_s();
         if config.host_mem_log == 0 && !now {
@@ -428,7 +435,14 @@ impl MemoryWatch {
         let mut c = ramfix::sample();
         c.mlocked = mi[5];
         let from = self.ramfix.map_or(0, |r| r.unlocked_from(c.vm_locked));
-        let in_ram = if m.host.is_null() { 0 } else { resident_from(&m, from) };
+        let in_ram = if m.host.is_null() {
+            0
+        } else if m.heap {
+            // The system heap allocated every page at creation (ram-heap=1); mincore cannot count a dma-buf's mapping.
+            held
+        } else {
+            resident_from(&m, from)
+        };
         // The iOS tasks' share (2026-11-23): the page tables less xnuhost's own, per live task, and the kernel's
         // unreclaimable slab (their VMAs) and stacks (their threads), so a log shows what the trim (task.rs) gives back.
         let tasks = crate::task::live();
@@ -463,6 +477,8 @@ impl MemoryWatch {
             "on demand, each page locked as it comes in, free pages given back (ram-ondemand=1)"
         } else if config.ram_giveback {
             "given back as freed (ram-giveback=1)"
+        } else if config.ram_heap {
+            "held by the system heap (a dma-buf: every page allocated, not prefaultable or lockable)"
         } else if !config.ram_prefault {
             "held, not prefaulted"
         } else if !r.is_some_and(|r| r.done.load(Acquire)) {
