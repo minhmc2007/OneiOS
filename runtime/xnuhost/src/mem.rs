@@ -149,7 +149,9 @@ pub fn dma_heap_buffer(len: u64) -> Result<i32, SetupFailed> {
         loge!("/dev/dma_heap/system: {}", strerror(errno()));
         return Err(SetupFailed);
     }
-    let mut a = HeapAlloc { len, fd: u32::MAX, fd_flags: libc::O_RDWR as u32, heap_flags: 0 };
+    // `fd` is what the kernel fills in; dma_heap_ioctl_allocate refuses any call whose fd is not 0 (-EINVAL, which
+    // stopped the A55's first ram-heap boot at 2306 MiB).
+    let mut a = HeapAlloc { len, fd: 0, fd_flags: libc::O_RDWR as u32, heap_flags: 0 };
     // SAFETY: the structure the request encodes, on the heap's descriptor.
     let r = unsafe { xh_core::ioctl::ioctl(dev, DMA_HEAP_IOCTL_ALLOC, &mut a) };
     // SAFETY: our descriptor of the heap device; the buffer is its own fd.
