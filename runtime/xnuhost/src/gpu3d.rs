@@ -524,31 +524,19 @@ mod tests {
         let e = [Entry::new(0x8_0000_3000, 0x2000), Entry::new(0x8_0000_6000, 0x1000)];
         assert_eq!(
             heap_runs(0x8_0000_0000, 0x1_0000, 16, &e),
-            Ok(vec![
-                Run { chunk: 0, base: 0x3000, size: 0x2000 },
-                Run { chunk: 0, base: 0x6000, size: 0x1000 }
-            ])
+            Ok(vec![Run { chunk: 0, base: 0x3000, size: 0x2000 }, Run { chunk: 0, base: 0x6000, size: 0x1000 }])
         );
         // adjacent segments join
         let e = [Entry::new(0x8_0000_3000, 0x1000), Entry::new(0x8_0000_4000, 0x2000)];
-        assert_eq!(
-            heap_runs(0x8_0000_0000, 0x1_0000, 16, &e),
-            Ok(vec![Run { chunk: 0, base: 0x3000, size: 0x3000 }])
-        );
+        assert_eq!(heap_runs(0x8_0000_0000, 0x1_0000, 16, &e), Ok(vec![Run { chunk: 0, base: 0x3000, size: 0x3000 }]));
         // a run across a chunk boundary becomes one run in each chunk
         let e = [Entry::new(0x8_0000_f000, 0x3000)];
         assert_eq!(
             heap_runs(0x8_0000_0000, 0x2_0000, 16, &e),
-            Ok(vec![
-                Run { chunk: 0, base: 0xf000, size: 0x1000 },
-                Run { chunk: 1, base: 0, size: 0x2000 }
-            ])
+            Ok(vec![Run { chunk: 0, base: 0xf000, size: 0x1000 }, Run { chunk: 1, base: 0, size: 0x2000 }])
         );
         // without a chunk shift (a test's one dma-buf): chunk 0, the offset itself
-        assert_eq!(
-            heap_runs(0x8_0000_0000, 0x2_0000, 0, &e),
-            Ok(vec![Run { chunk: 0, base: 0xf000, size: 0x3000 }])
-        );
+        assert_eq!(heap_runs(0x8_0000_0000, 0x2_0000, 0, &e), Ok(vec![Run { chunk: 0, base: 0xf000, size: 0x3000 }]));
         // outside the RAM, not whole pages, empty
         for e in [
             vec![Entry::new(0x7_ffff_f000, 0x1000)],
