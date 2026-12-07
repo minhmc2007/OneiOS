@@ -546,7 +546,7 @@ mod tests {
         );
         // without a chunk shift (a test's one dma-buf): chunk 0, the offset itself
         assert_eq!(
-            heap_runs(0x8_0000_0000, 0x1_0000, 0, &e),
+            heap_runs(0x8_0000_0000, 0x2_0000, 0, &e),
             Ok(vec![Run { chunk: 0, base: 0xf000, size: 0x3000 }])
         );
         // outside the RAM, not whole pages, empty
