@@ -465,7 +465,7 @@ new file mode 100644
 index 0000000..6718e2b
 --- /dev/null
 +++ b/src/gallium/targets/oneios-radeonsi/oneios_radeonsi.c
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,279 @@
 +/*
 + * OneiOS: oneios_radeonsi_screen_create (oneios_radeonsi.h).
 + *
@@ -515,9 +515,15 @@ index 0000000..6718e2b
 +
 +/* Capture stderr during radeonsi_screen_create() so Mesa's "amdgpu:" / "radeonsi:" failure
 + * messages reach os_log and the caller's why buffer (and therefore oneios-gpu-text in xnuhost.log)
-+ * instead of vanishing on iOS where stderr is /dev/null. Non-blocking pipe avoids deadlocks. */
++ * instead of vanishing on iOS where stderr is /dev/null. Non-blocking pipe avoids deadlocks.
++ *
++ * The pipe's write end becomes the stderr FILE*, never fd 2 itself: backboardd's sandbox profile's
++ * syscall-unix mask denies dup2 (90) and a violation there is fatal, not EPERM (20F66: "Sandbox:
++ * backboardd(N) deny(1) syscall-unix 90", SIGKILL, OS_REASON_SANDBOX 25 code 0xdd, before any of
++ * radeonsi's own messages). pipe, fcntl and close pass that mask; the swap is libc state only. */
 +struct stderr_capture {
-+   int saved_fd;
++   FILE *saved;
++   FILE *mine;
 +   int read_fd;
 +};
 +
@@ -525,7 +531,8 @@ index 0000000..6718e2b
 +stderr_capture_begin(struct stderr_capture *cap)
 +{
 +   int fds[2];
-+   cap->saved_fd = -1;
++   cap->saved = stderr;
++   cap->mine = NULL;
 +   cap->read_fd = -1;
 +   fflush(stderr);
 +   if (pipe(fds) != 0)
@@ -536,20 +543,14 @@ index 0000000..6718e2b
 +   flags = fcntl(fds[1], F_GETFL, 0);
 +   if (flags >= 0)
 +      (void)fcntl(fds[1], F_SETFL, flags | O_NONBLOCK);
-+   int saved = dup(STDERR_FILENO);
-+   if (saved < 0) {
++   cap->mine = fdopen(fds[1], "w");
++   if (cap->mine == NULL) {
 +      close(fds[0]);
 +      close(fds[1]);
 +      return;
 +   }
-+   if (dup2(fds[1], STDERR_FILENO) < 0) {
-+      close(saved);
-+      close(fds[0]);
-+      close(fds[1]);
-+      return;
-+   }
-+   close(fds[1]);
-+   cap->saved_fd = saved;
++   (void)setvbuf(cap->mine, NULL, _IONBF, 0);
++   stderr = cap->mine;
 +   cap->read_fd = fds[0];
 +}
 +
@@ -559,12 +560,12 @@ index 0000000..6718e2b
 +   size_t total = 0;
 +   if (buf && buf_size)
 +      buf[0] = '\0';
-+   if (cap->saved_fd < 0)
++   if (cap->mine == NULL)
 +      return 0;
-+   fflush(stderr);
-+   (void)dup2(cap->saved_fd, STDERR_FILENO);
-+   close(cap->saved_fd);
-+   cap->saved_fd = -1;
++   fflush(cap->mine);
++   stderr = cap->saved;
++   fclose(cap->mine);            /* the write end: the reader sees EOF */
++   cap->mine = NULL;
 +   if (cap->read_fd >= 0) {
 +      while (buf && buf_size > 1 && total + 1 < buf_size) {
 +         ssize_t n = read(cap->read_fd, buf + total, buf_size - 1 - total);
