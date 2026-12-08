@@ -73,8 +73,10 @@ pub struct Mem {
     pub head: u64,
     /// the window is mapped with MADV_HUGEPAGE (huge_choose said shmem THP)
     pub huge: bool,
-    /// the RAM is a dma-buf from /dev/dma_heap/system (ram-heap), not a memfd
+    /// the RAM is a dma-buf from a dma-heap (ram-heap), not a memfd
     pub heap: bool,
+    /// the RAM's dma-bufs come from the CMA heap (ram-heap=cma), not the system one
+    pub cma: bool,
     /// ram-heap: how many dma-bufs the RAM is (0 with a memfd); `fd` is the first
     pub chunks: u32,
 }
@@ -94,6 +96,7 @@ struct MemCell {
     head: AtomicU64,
     huge: AtomicBool,
     heap: AtomicBool,
+    heap_cma: AtomicBool,
 }
 
 static MEM: MemCell = MemCell {
@@ -111,6 +114,7 @@ static MEM: MemCell = MemCell {
     head: AtomicU64::new(0),
     huge: AtomicBool::new(false),
     heap: AtomicBool::new(false),
+    heap_cma: AtomicBool::new(false),
 };
 
 /// The RAM and the apertures as they are now.
@@ -130,6 +134,7 @@ pub fn state() -> Mem {
         head: m.head.load(Relaxed),
         huge: m.huge.load(Relaxed),
         heap: m.heap.load(Relaxed),
+        cma: m.heap_cma.load(Relaxed),
         chunks: m.chunks.load(Relaxed),
     }
 }
@@ -249,7 +254,7 @@ pub fn create(size: u64, heap: bool, cma: bool) -> Result<(), SetupFailed> {
             return Err(SetupFailed);
         }
     };
-    let (fd, chunks) = if heap {
+    let (fd, chunks, cma) = if heap {
         let n = len.div_ceil(RAM_CHUNK);
         if n == 0 || n > u64::from(RAM_CHUNKS_MAX) {
             loge!(
@@ -304,7 +309,7 @@ pub fn create(size: u64, heap: bool, cma: bool) -> Result<(), SetupFailed> {
                 from
             );
         }
-        (fds[0], n as u32)
+        (fds[0], n as u32, from != HEAP_SYSTEM)
     } else {
         // Inherited by the task factory: no CLOEXEC. Sealable, and sealed against shrinking once it has its size:
         // udmabuf, which turns the guest's pages into the dma-bufs the GPU imports (gpu3d), takes no other memfd.
@@ -328,11 +333,12 @@ pub fn create(size: u64, heap: bool, cma: bool) -> Result<(), SetupFailed> {
         if xh_core::fd::seal_shrink(unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }).is_err() {
             loge!("RAM: no shrink seal ({}): the GPU cannot import guest pages", strerror(errno()));
         }
-        (fd, 0)
+        (fd, 0, false)
     };
     MEM.fd.store(fd, Relaxed);
     MEM.size.store(size, Relaxed);
     MEM.heap.store(heap, Relaxed);
+    MEM.heap_cma.store(cma, Relaxed);
     MEM.chunks.store(chunks, Relaxed);
     Ok(())
 }
@@ -698,6 +704,7 @@ pub(crate) mod tests {
         MEM.fd.store(-1, Relaxed);
         MEM.size.store(0, Relaxed);
         MEM.heap.store(false, Relaxed);
+        MEM.heap_cma.store(false, Relaxed);
         // SAFETY: closing our test memfd.
         unsafe { libc::close(fd) };
     }

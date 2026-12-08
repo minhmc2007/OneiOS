@@ -109,13 +109,16 @@ impl MemoryWatch {
         }
         if config.ram_heap {
             // The dma-heap's pages are allocated and unreclaimable from the start (config.rs ram-heap): iOS's RAM is
-            // held as the rule asks, and there is nothing to prefault, lock or give back (mlock cannot pin PFNMAP).
+            // held as the rule asks, and there is nothing to prefault, lock or give back (the system heap's mapping
+            // is PFNMAP, which mlock cannot pin; the CMA heap's pages are all allocated already).
             crate::hostcalls::update_info(|i| i.features |= XH_FEATURE_RAM_FIXED);
             let m = mem::state();
             logi!(
-                "memory: the guest's RAM is {} dma-bufs of {} MiB (ram-heap): {} MiB allocated, never reclaimed; nothing to prefault or lock, free pages are not given back",
+                "memory: the guest's RAM is {} dma-bufs of {} MiB from {} (ram-heap={}): {} MiB allocated, never reclaimed; nothing to prefault or lock, free pages are not given back",
                 m.chunks,
                 mem::RAM_CHUNK >> 20,
+                if m.cma { "the CMA heap" } else { "/dev/dma_heap/system" },
+                if m.cma { "cma" } else { "1" },
                 m.size >> 20
             );
             return;
@@ -486,7 +489,11 @@ impl MemoryWatch {
         } else if config.ram_giveback {
             "given back as freed (ram-giveback=1)"
         } else if config.ram_heap {
-            "held by the system heap (a dma-buf: every page allocated, not prefaultable or lockable)"
+            if config.ram_heap_cma {
+                "held by the CMA heap (dma-bufs: every page allocated, not prefaultable or lockable)"
+            } else {
+                "held by the system heap (dma-bufs: every page allocated, not prefaultable or lockable)"
+            }
         } else if !config.ram_prefault {
             "held, not prefaulted"
         } else if !r.is_some_and(|r| r.done.load(Acquire)) {

@@ -105,6 +105,23 @@ fn settings_and_sizes() {
         c.set("ram", "lots").is_err() && c.set("ram-host-floor", "x").is_err() && c.set("host-mem-log", "-1").is_err()
     );
     assert!(c.set("ram-huge", "0").is_ok() && !c.ram_huge && c.set("ram-huge", "x").is_err());
+    // ram-heap's value is the pair (ram_heap, ram_heap_cma): 1|system the system heap, cma the CMA one, 0 a memfd
+    assert!(
+        c.set("ram-heap", "1").is_ok()
+            && c.ram_heap
+            && !c.ram_heap_cma
+            && c.set("ram-heap", "system").is_ok()
+            && c.ram_heap
+            && !c.ram_heap_cma
+    );
+    assert!(c.set("ram-heap", "cma").is_ok() && c.ram_heap && c.ram_heap_cma);
+    assert!(
+        c.set("ram-heap", "0").is_ok()
+            && !c.ram_heap
+            && !c.ram_heap_cma
+            && c.set("ram-heap", "both").is_err()
+            && c.set("ram-heap", "2").is_err()
+    );
     assert!(c.set("haptics", "off").is_ok() && c.haptics == Haptics::Off && c.set("haptics", "evdev").is_err());
     assert!(c.set("encoder", "sim").is_ok() && c.encoder == Encoder::Sim);
     assert!(c.set("encoder", "off").is_ok() && c.encoder == Encoder::Off && c.set("encoder", "mediacodec").is_err());
