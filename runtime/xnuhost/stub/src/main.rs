@@ -1155,7 +1155,7 @@ fn new_thread(config: *mut XsConfig, index: u64, offset: u64) -> i64 {
 // ---- the service thread -------------------------------------------------------------------------
 /// One map of the RAM, split at the dma-buf chunks' boundaries where the RAM is several (`ram-heap=1`, mem.rs): a
 /// system-heap dma-buf's mmap walks its scatter-gather list from the buffer's start, and one 2.3 GiB buffer's pages are
-/// 4 KiB on a phone that has run Android, so a page 1 GiB in cost 1.1 ms there against 4 us at the start; 16 MiB chunks
+/// 4 KiB on a phone that has run Android, so a page 1 GiB in cost 1.1 ms there against 4 us at the start; 4 MiB chunks
 /// bound every map to one chunk's list. One memfd (or one dma-buf) is the single call. 0 or -errno.
 fn ram_mmap(config: *mut XsConfig, va: u64, size: u64, prot: usize, offset: u64) -> i64 {
     // SAFETY: the config page is the stub's own, written before its first thread runs.

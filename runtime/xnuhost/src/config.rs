@@ -652,7 +652,7 @@ pub struct Config {
     pub ram_fit_on: bool,
     /// ram-huge=0|1 (1): 2 MiB host pages for the RAM where the host allows them (fix-ram-hugepages)
     pub ram_huge: bool,
-    /// ram-heap=0|1 (0): the RAM is 16 MiB dma-bufs from /dev/dma_heap/system (the Galaxy A55: its amdgpu calls the
+    /// ram-heap=0|1 (0): the RAM is 4 MiB dma-bufs from /dev/dma_heap/system (the Galaxy A55: its amdgpu calls the
     /// dma-buf ops' get_flags on an import, which a udmabuf has not). Their pages are allocated, not prefaulted, locked
     /// or given back, and their size is fixed at the start.
     pub ram_heap: bool,
@@ -2132,7 +2132,7 @@ impl Config {
         // Option C (2026-11-23, off unless asked): faulted in as used, each page locked as it comes in, free pages given
         // back: ram-giveback=1's way with a lock on fault (session/memory.rs ram_fix_start). Never prefaulted.
         take!(self, image, "ram-ondemand", ram_ondemand);
-        // ram-heap: 16 MiB dma-bufs from the system dma-heap, their pages allocated at once (the Galaxy A55's amdgpu
+        // ram-heap: 4 MiB dma-bufs from the system dma-heap, their pages allocated at once (the Galaxy A55's amdgpu
         // cannot import a udmabuf; mem.rs says why several, not one). Nothing to prefault, lock or give back; mlock
         // cannot pin a PFNMAP mapping.
         take!(self, image, "ram-heap", ram_heap);

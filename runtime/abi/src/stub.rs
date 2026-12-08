@@ -14,7 +14,7 @@ pub const XS_TEXT_MAX: u64 = 0x10000;
 pub const XS_CONFIG_OFF: u64 = 0x10000;
 /// ram-heap: the RAM's dma-buf chunk descriptors, `XS_RAM_CHUNKS_MAX` i32s (one page), private
 pub const XS_RAM_FDS_OFF: u64 = 0x11000;
-/// The most dma-buf chunks a RAM file has (`ram-heap=1`): 1024 x 16 MiB = 16 GiB. A page of descriptors in the
+/// The most dma-buf chunks a RAM file has (`ram-heap`): 1024 x 4 MiB = 4 GiB. A page of descriptors in the
 /// stub's region (mem.rs, `RAM_CHUNK_SHIFT`).
 pub const XS_RAM_CHUNKS_MAX: usize = 1024;
 /// the service thread's stack

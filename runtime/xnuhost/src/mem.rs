@@ -9,7 +9,7 @@
 //! from the buffer's start, and on a phone that has run Android the heap's pages are 4 KiB (its high-order attempts
 //! fail), so mapping one page at `off` into one big buffer costs O(off / 4 KiB): measured on the A55, 3.9 us at the
 //! start of a 1 GiB buffer against 1.1 ms at 1000 MiB in, while a memfd's is 2.4 us anywhere. A task's maps are most
-//! of what a boot does, and the heap boot of 2026-12-06 was ten times slower for it. 16 MiB chunks bound every map
+//! of what a boot does, and the heap boot of 2026-12-06 was ten times slower for it. 4 MiB chunks bound every map
 //! to one chunk's list (a few microseconds at the far end, not a millisecond).
 //!
 //! The state (`g_mem`) is set once at the start and read everywhere (signal handlers included): atomics, read with
@@ -27,12 +27,14 @@ use xnuhost_abi::{XH_PROT_EXEC, XH_PROT_READ, XH_PROT_WRITE};
 /// mapped with one entry. The file is HEAD_ROOM longer than the RAM for it; the head is mapped, never guest RAM.
 pub const HEAD_ROOM: u64 = 2 << 20;
 
-/// ram-heap=1: one dma-buf of the RAM is this big (the last is shorter). See the module's comment: the system heap's
-/// mmap cost grows with the offset into a buffer, and this bounds it to one chunk's pages.
-pub const RAM_CHUNK_SHIFT: u32 = 24;
+/// ram-heap: one dma-buf of the RAM is this big (the last is shorter). See the module's comment: the system heap's
+/// mmap cost grows with the offset into a buffer, and this bounds it to one chunk's pages. 4 MiB (2026-12-08, the
+/// A55): a late 16 MiB chunk's page map measured 11.4 us against 5.2 us at 4 MiB, and 641 chunks fit the stub's
+/// descriptor page (641 imported on the phone, 355 us each).
+pub const RAM_CHUNK_SHIFT: u32 = 22;
 pub const RAM_CHUNK: u64 = 1 << RAM_CHUNK_SHIFT;
 
-/// The most chunks a RAM file has: 1024 x 16 MiB = 16 GiB, the stub's page of descriptors (stub.rs
+/// The most chunks a RAM file has: 1024 x 4 MiB = 4 GiB, the stub's page of descriptors (stub.rs
 /// `XS_RAM_CHUNKS_MAX`).
 pub const RAM_CHUNKS_MAX: u32 = xnuhost_abi::XS_RAM_CHUNKS_MAX as u32;
 
@@ -206,7 +208,7 @@ pub fn dma_heap_buffer(len: u64) -> Result<i32, SetupFailed> {
 }
 
 /// Creates the RAM file (before the task factory forks): size + HEAD_ROOM bytes. A memfd unless `heap` (then
-/// ceil((size + HEAD_ROOM) / 16 MiB) dma-bufs from the system dma-heap, [`RAM_CHUNK`]).
+/// ceil((size + HEAD_ROOM) / 4 MiB) dma-bufs from the system dma-heap, [`RAM_CHUNK`]).
 pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
     let len = match size.checked_add(HEAD_ROOM) {
         Some(v) => v,

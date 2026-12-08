@@ -107,7 +107,7 @@ xnuhost --selftest            # on the phone: page size, address bits, PAC keys 
 | `--set boot-args-add=oneios-idle-spares=0` \| `oneios-bo-cache-idle=0` (guest boot arguments, 2026-11-23) | on, on | idle-spares=0: the Metal plug-in's runtime ages its parked images and buffers and its spare dedicated image blocks only as another is parked, taken or returned, as before (`METAL2VULKAN_IDLE_SPARES=0`); on: its 2 s idle trim frees those past their 1 s and 10 s. bo-cache-idle=0: no idle trim of Turnip's BO cache; on: every 60 s the BOs cached 30 s unasked go back (`docs/gpu.md`, "The idle memory"). Both read by the plug-in from `kern.bootargs` at its load; need the add-on of 2026-11-23 23:00 or later |
 | `--set ram-pagetable-percent=N` | 0 (8 before 2026-11-23) | page tables as a share of the guest's RAM on top of `ram-task-cost`, 0 to 50 |
 | `--set ram-huge=0\|1` | 1 | 1: 2 MiB host pages for xnuhost's window of the RAM where the host allows them (shmem THP by `MADV_HUGEPAGE`; only with the RAM held fixed); section 2.2, "2 MiB pages" |
-| `--set ram-heap=0\|1` | 0 (1 on the Galaxy A55's row) | 1: the RAM is dma-bufs of `/dev/dma_heap/system`, 16 MiB each (not a memfd), because the phone's amdgpu calls `dma_buf->ops->get_flags` on an import and a udmabuf has no such op ([a55.md](a55.md), "the sgpu panic and route B"); 16 MiB chunks bound the system heap's mmap walk (one chunk's list per map). Their pages are allocated at once and never reclaimed, so `ram-prefault`, `ram-lock`, `ram-ondemand`, `ram-giveback` and `ram-huge` are off, and `ram=auto`'s refresh cannot grow them. The 3D renderer imports each chunk once per context, at the guest pages' offsets in it |
+| `--set ram-heap=0\|1` | 0 (1 on the Galaxy A55's row) | 1: the RAM is dma-bufs of `/dev/dma_heap/system`, 4 MiB each (not a memfd), because the phone's amdgpu calls `dma_buf->ops->get_flags` on an import and a udmabuf has no such op ([a55.md](a55.md), "the sgpu panic and route B"); 4 MiB chunks bound the system heap's mmap walk (one chunk's list per map), and 1024 of them cap the RAM file at 4 GiB. Their pages are allocated at once and never reclaimed, so `ram-prefault`, `ram-lock`, `ram-ondemand`, `ram-giveback` and `ram-huge` are off, and `ram=auto`'s refresh cannot grow them. The 3D renderer imports each chunk once per context, at the guest pages' offsets in it |
 | `--set ram-percent=N` | 90 | `ram=auto`'s share of `MemTotal`, 10 to 100 |
 | `--set ram-host-floor=SIZE` | 1.5G | what `ram=auto` always leaves the host |
 | `--set host-mem-log=SECONDS` | 30 | a `memory: host MemAvailable` line every so often; 0 = only at the start and the stop |
@@ -248,7 +248,7 @@ nothing under `/sys/power`; section 2.9), which the return completes.
 ```text
 One UI's Linux kernel (unchanged; 39-bit user addresses, 4 KiB pages, PAC, seccomp)
 ├─ xnuhost                         one process = "the machine"
-│   ├─ RAM: one memfd (or, ram-heap=1, 16 MiB dma-heap dma-bufs), mapped once; its address is also its physical address
+│   ├─ RAM: one memfd (or, ram-heap=1, 4 MiB dma-heap dma-bufs), mapped once; its address is also its physical address
 │   ├─ vCPU threads               run the kernel's code natively; SIGRT+1/+2 are the interrupt line and timer
 │   ├─ SIGSEGV on the I/O aperture -> device emulation (GICv3, PL011, virtio-mmio block/input/GPU)
 │   ├─ SIGILL                      -> EL1 system registers, PSCI, WFI, TLBI emulated
@@ -363,7 +363,7 @@ multiple of 2 MiB away from the link base, which is the slide the kernel finds w
 ### 2.2 Memory
 
 - One memfd is the guest's RAM (its size: section 1, `ram=auto`); with `ram-heap=1` dma-bufs of
-  `/dev/dma_heap/system` instead (the Galaxy A55, section 1), 16 MiB each (`mem.rs` `RAM_CHUNK_SHIFT`): the system
+  `/dev/dma_heap/system` instead (the Galaxy A55, section 1), 4 MiB each (`mem.rs` `RAM_CHUNK_SHIFT`): the system
   heap's `mmap` walks its scatter-gather list from the buffer's start, page by page (4 KiB pages after Android has
   run), so one big buffer makes every guest page's map cost O(offset), measured at 3.9 us at its start against
   1.1 ms 1 GiB in. xnuhost maps the chunks once at `0x2000000000 + (link base mod 2 MiB)` (retrying higher),
@@ -922,7 +922,7 @@ multiple of 2 MiB away from the link base, which is the slide the kernel finds w
   1048576 at start when it may (it logs the value either way, also in `--selftest`).
 - An iOS task starts with an empty address space (the stub unmaps everything but its own 1 GiB region at
   `0x7e00000000`). XNU's pmap fills it with `task_map(va, size, prot, phys)`: an `mmap(MAP_SHARED|MAP_FIXED)`
-  of the RAM memfd in the task (ram-heap: one `mmap` of each 16 MiB dma-buf chunk the range covers). Shared memory
+  of the RAM memfd in the task (ram-heap: one `mmap` of each 4 MiB dma-buf chunk the range covers). Shared memory
   between tasks, the shared region at `0x180000000` and the commpage at `0xFFFFFC000` are all the same call.
   `task_unmap`, `task_protect`, `ram_discard` (hole punch) are the rest of a pmap.
 - **Address space**: the S24 Ultra's kernel gives user space 39 bits. The kernel must run in the low half
