@@ -1075,8 +1075,9 @@ The same reading goes to the guest on the bridge's channel 6 (`drivers/thermal`)
   unmaps the whole address space but its region, installs the handlers and the seccomp filter, optionally
   drops to another uid, and becomes the service thread.
 - **System calls.** The filter returns `SECCOMP_RET_TRAP` for every system call whose instruction pointer is
-  outside the stub's text, and inside it allows only the twelve calls the stub makes (`mmap` only on the two
-  memfds or anonymous). iOS's `svc #0x80` therefore never reaches Linux: the thread gets SIGSYS, the stub's
+  outside the stub's text, and inside it allows only the twelve calls the stub makes (`mmap` only on the RAM (its
+  one memfd, or the whole run of `ram-heap` dma-buf descriptors, two instructions), the trap memfd, or anonymous
+  memory). iOS's `svc #0x80` therefore never reaches Linux: the thread gets SIGSYS, the stub's
   handler copies its registers (x0-x30 with x16 intact, sp, pc, NZCV, v0-v31, FPSR, FPCR, the thread
   register) to the thread's trap page, wakes xnuhost and waits. Seccomp user notification is not used: it
   carries the Linux number and six arguments, not x16.
@@ -2764,9 +2765,9 @@ link-time high address (`0xfffffff00719c028`). That is where the hosted layer ha
 
 ## 7. Known weaknesses
 
-- A task that jumps into the stub's `svc` with chosen registers can `mmap` any offset of the RAM memfd: a
-  guest kernel compromise by guest code (not a host one beyond what the uid allows). `--set task-uid=N`
-  drops tasks to another uid; default is xnuhost's own, because the drop is untested.
+- A task that jumps into the stub's `svc` with chosen registers can `mmap` any offset of the RAM (its memfd, or
+  a `ram-heap` dma-buf chunk): a guest kernel compromise by guest code (not a host one beyond what the uid allows).
+  `--set task-uid=N` drops tasks to another uid; default is xnuhost's own, because the drop is untested.
 - **W+X of the RAM memfd on the phone is unverified.** The JIT page a `used_for_jit` entry describes is mapped
   `task_map` with `XH_PROT_READ | XH_PROT_WRITE | XH_PROT_EXEC` (the stub `mmap`s `PROT_READ|WRITE|EXEC` of the RAM
   memfd). xnuhost's own RAM mapping is W+X and works, and `test_jit` passes under qemu-user, but qemu-user has no

@@ -892,6 +892,14 @@ unsafe extern "C" fn xs_handler(signo: i32, info: *mut KSiginfo, uc: *mut KUcont
     unsafe { asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
     let tp = (sp & !(XS_AREA_SIZE as usize - 1)) as *mut XsTrapPage;
     let config = config();
+    // The service thread's stack (XS_BOOTSTACK_OFF) is below the thread areas: rounding it gives the stub's own base,
+    // and the trap page's fields would be written over the stub's first code page. It has no trap page (it waits on
+    // the service page, never runs iOS code), so a signal on it means a system call the seccomp filter should have
+    // allowed: end the task, with a code of its own, instead of running a region this handler has just overwritten.
+    let base = unsafe { (*config).base };
+    if (tp as u64) < base + XS_THREADS_OFF || (tp as u64) >= base + XS_REGION_SIZE {
+        sys!(NR_EXIT_GROUP, 74);
+    }
     // SAFETY: tp is the thread's trap page (its area's first page, shared with xnuhost), uc the kernel's frame.
     unsafe {
         let mc = addr_of_mut!((*uc).mc);

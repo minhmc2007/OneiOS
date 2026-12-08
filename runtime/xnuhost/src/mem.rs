@@ -145,6 +145,17 @@ pub fn chunk_fds() -> Vec<i32> {
     (0..state().chunks).map(chunk_fd).collect()
 }
 
+/// ram-heap: the chunk descriptors' lowest and highest numbers, (1, 0) for one memfd. They are one run: each dma-buf
+/// is made one after the other and the heap's device descriptor is closed every time (dma_heap_buffer), before any
+/// task process forks. The seccomp filter admits `mmap` of this run from the stub's text (task.rs `filter`).
+pub fn chunk_fd_range() -> (i32, i32) {
+    let n = state().chunks;
+    if n == 0 {
+        return (1, 0);
+    }
+    (chunk_fd(0), chunk_fd(n - 1))
+}
+
 /// The length of chunk `i` of a file of `len` bytes: full chunks, the last what is left.
 pub fn chunk_len(len: u64, i: u32) -> u64 {
     let at = u64::from(i) * RAM_CHUNK;
