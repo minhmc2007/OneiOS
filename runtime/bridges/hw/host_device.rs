@@ -324,11 +324,9 @@ static TABLE: [HostDevice; 11] = [
     // same hosted kernel 0106 window as the A56's); astc=0 (as the A56: ASTC was measured on an Adreno phone only).
     // ios16-serial=ONEIOS16A55: iOS 16.5's About shows this phone's serial, not the A56's ONEIOS16A56 (the default;
     // made up either way, never an Apple serial).
-    // ram-heap=cma [F] (2026-12-06): the phone's sgpu calls dma_buf->ops->get_flags on every PRIME import
-    // (amdgpu_dma_buf.c:361), which a udmabuf lacks (oops at NULL-4, docs/a55.md); the guest's RAM is 16 MiB dma-bufs
-    // instead, which have the op. cma [I] (2026-12-08, qemu A/B): a CMA heap's buffer is one contiguous range, so a
-    // task's page map at any offset costs one page, not the system heap's O(offset) walk; the system heap is the
-    // fallback when no CMA heap holds every chunk.
+    // ram-heap=1 [F] (2026-12-06): the phone's sgpu calls dma_buf->ops->get_flags on every PRIME import
+    // (amdgpu_dma_buf.c:361), which a udmabuf lacks (oops at NULL-4, docs/a55.md); the guest's RAM is 16 MiB dma-bufs of
+    // /dev/dma_heap/system instead, which have the op.
     // Haptics: sec_vibrator_inputff is an evdev force-feedback device [F], so the default evdev search stays and the
     // A56's treble haptics is not set. Touch, battery and thermal node names [U]: samsung stays. ARMv8.2 with no PAC
     // [F] (cpuinfo has no paca/pacg), so non-pac-emu=auto turns on.
@@ -349,7 +347,7 @@ static TABLE: [HostDevice; 11] = [
             "return-graceful-ms=4000",
             "astc=0",
             "ios16-serial=ONEIOS16A55",
-            "ram-heap=cma",
+            "ram-heap=1",
         ],
         env: NONE,
         takeover: false,

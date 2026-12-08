@@ -353,7 +353,7 @@ impl Session {
             // ram-heap: the RAM is several dma-bufs, and the helper takes one file from its offset 0 (the first chunk
             // only); xnuhost copies the frames itself (the helper never answers on the A55 anyway, docs/a55.md).
             logi!(
-                "display: direct frames off: the guest's RAM is {} dma-bufs (ram-heap); xnuhost copies the frames",
+                "display: direct frames off: the guest's RAM is {} dma-bufs (ram-heap=1); xnuhost copies the frames",
                 m.chunks
             );
         } else {

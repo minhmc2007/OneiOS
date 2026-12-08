@@ -1565,10 +1565,7 @@ fn host_device() {
                     let min = if c.ram_lock || c.ram_ondemand { c.ram_unlock_below + RAM_VALVE_MARGIN } else { 0 };
                     assert_eq!(c.ram_session_reserve, want.ram_session_reserve.max(min));
                 }
-                "ram-heap" => {
-                    assert!(c.ram_heap == want.ram_heap && c.ram_heap_cma == want.ram_heap_cma);
-                    assert!(!c.ram_lock && !c.ram_prefault);
-                }
+                "ram-heap" => assert!(c.ram_heap == want.ram_heap && !c.ram_lock && !c.ram_prefault),
                 _ => assert_eq!(c.hw, hw.hw),
             }
         }

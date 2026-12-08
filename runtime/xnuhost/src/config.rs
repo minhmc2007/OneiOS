@@ -652,14 +652,10 @@ pub struct Config {
     pub ram_fit_on: bool,
     /// ram-huge=0|1 (1): 2 MiB host pages for the RAM where the host allows them (fix-ram-hugepages)
     pub ram_huge: bool,
-    /// ram-heap=0|1|cma (0): the RAM is 16 MiB dma-bufs (the Galaxy A55: its amdgpu calls the dma-buf ops' get_flags
-    /// on an import, which a udmabuf has not). `cma` takes them from a CMA heap (`/dev/dma_heap/linux,cma` or
-    /// `/dev/dma_heap/reserved`) when one holds every chunk, else from the system heap (logged). Their pages are
-    /// allocated, not prefaulted, locked or given back, and their size is fixed at the start.
+    /// ram-heap=0|1 (0): the RAM is 16 MiB dma-bufs from /dev/dma_heap/system (the Galaxy A55: its amdgpu calls the
+    /// dma-buf ops' get_flags on an import, which a udmabuf has not). Their pages are allocated, not prefaulted, locked
+    /// or given back, and their size is fixed at the start.
     pub ram_heap: bool,
-    /// ram-heap=cma: [`ram_heap`]'s chunks from a CMA heap first (a contiguous range: a task's page map at any offset
-    /// costs one page, not the system heap's O(offset) scatter-gather walk).
-    pub ram_heap_cma: bool,
     /// ram-gpu-reserve=SIZE (256 MiB): KGSL's own memory and the GPU's host buffers
     pub ram_gpu_reserve: u64,
     /// ram-pagetable-percent=N (0): page tables, % of the guest's RAM, on top of ram-task-cost
@@ -1148,7 +1144,6 @@ impl Config {
             ram_fit_on: true,
             ram_huge: true,
             ram_heap: false,
-            ram_heap_cma: false,
             ram_gpu_reserve: RAM_GPU_RESERVE,
             ram_pagetable_percent: RAM_PAGETABLE_PERCENT,
             ram_hold_percent: RAM_HOLD_PERCENT,
@@ -1365,16 +1360,7 @@ impl Config {
             "ram-session-reserve" => self.ram_session_reserve = size_below_tib(value)?,
             "ram-fit" => self.ram_fit_on = flag(value)?,
             "ram-huge" => self.ram_huge = flag(value)?,
-            "ram-heap" => match value {
-                "cma" => {
-                    self.ram_heap = true;
-                    self.ram_heap_cma = true;
-                }
-                _ => {
-                    self.ram_heap = flag(value)?;
-                    self.ram_heap_cma = false;
-                }
-            },
+            "ram-heap" => self.ram_heap = flag(value)?,
             "ram-gpu-reserve" => self.ram_gpu_reserve = size_below_tib(value)?,
             "ram-pagetable-percent" => self.ram_pagetable_percent = number(value, 0, 50)?,
             "ram-hold-percent" => self.ram_hold_percent = number(value, 0, 50)?,
@@ -2146,16 +2132,12 @@ impl Config {
         // Option C (2026-11-23, off unless asked): faulted in as used, each page locked as it comes in, free pages given
         // back: ram-giveback=1's way with a lock on fault (session/memory.rs ram_fix_start). Never prefaulted.
         take!(self, image, "ram-ondemand", ram_ondemand);
-        // ram-heap: 16 MiB dma-bufs, their pages allocated at once (the Galaxy A55's amdgpu cannot import a udmabuf;
-        // mem.rs says why several, not one); cma takes them from a CMA heap first. Nothing to prefault, lock or give
-        // back; mlock cannot pin a PFNMAP mapping.
+        // ram-heap: 16 MiB dma-bufs from the system dma-heap, their pages allocated at once (the Galaxy A55's amdgpu
+        // cannot import a udmabuf; mem.rs says why several, not one). Nothing to prefault, lock or give back; mlock
+        // cannot pin a PFNMAP mapping.
         take!(self, image, "ram-heap", ram_heap);
-        if !self.given("ram-heap") && image.given("ram-heap") {
-            self.ram_heap_cma = image.ram_heap_cma;
-        }
         if !self.given("ram-heap") && !image.given("ram-heap") && device.given("ram-heap") {
             self.ram_heap = device.ram_heap;
-            self.ram_heap_cma = device.ram_heap_cma;
         }
         if self.ram_ondemand {
             self.ram_giveback = true;

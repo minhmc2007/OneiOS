@@ -14,7 +14,7 @@ pub const XS_TEXT_MAX: u64 = 0x10000;
 pub const XS_CONFIG_OFF: u64 = 0x10000;
 /// ram-heap: the RAM's dma-buf chunk descriptors, `XS_RAM_CHUNKS_MAX` i32s (one page), private
 pub const XS_RAM_FDS_OFF: u64 = 0x11000;
-/// The most dma-buf chunks a RAM file has (`ram-heap`): 1024 x 16 MiB = 16 GiB. A page of descriptors in the
+/// The most dma-buf chunks a RAM file has (`ram-heap=1`): 1024 x 16 MiB = 16 GiB. A page of descriptors in the
 /// stub's region (mem.rs, `RAM_CHUNK_SHIFT`).
 pub const XS_RAM_CHUNKS_MAX: usize = 1024;
 /// the service thread's stack
@@ -69,11 +69,11 @@ pub struct XsConfig {
     /// in-stub `SIGILL` fast path inside `xs_handler` (0 on hardware-PAC hosts such as Galaxy S24 Ultra).
     pub non_pac_emu: u32,
     pub _pad_emu: u32,
-    /// ram-heap: byte `off` of the RAM file is in dma-buf `off >> ram_chunk_shift`, at descriptor
+    /// ram-heap=1: byte `off` of the RAM file is in dma-buf `off >> ram_chunk_shift`, at descriptor
     /// `((b + XS_RAM_FDS_OFF) as *const i32)[off >> ram_chunk_shift]`, offset `off & ((1 << shift) - 1)`. 0: the one
     /// memfd `ram_fd` (or the one dma-buf a test gives the renderer).
     pub ram_chunk_shift: u32,
-    /// ram-heap: how many of the descriptors at XS_RAM_FDS_OFF are the RAM's (0 with a memfd).
+    /// ram-heap=1: how many of the descriptors at XS_RAM_FDS_OFF are the RAM's (0 with a memfd).
     pub ram_chunks: u32,
     pub filter: [XsFilterInsn; XS_FILTER_MAX],
 }
