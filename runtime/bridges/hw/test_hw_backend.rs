@@ -169,7 +169,7 @@ fn host_device() {
     );
     // iOS 16.5's About says this phone's serial, not the A56's default ONEIOS16A56
     assert!(a55.config.contains(&"ios16-serial=ONEIOS16A55"));
-    assert!(a55.config.contains(&"ram-heap=1"), "its sgpu cannot import a udmabuf");
+    assert!(a55.config.contains(&"ram-heap=cma"), "its sgpu cannot import a udmabuf, the dma-bufs come from a heap");
     assert!(!host_find("galaxy-a56").unwrap().config.iter().any(|c| c.starts_with("ios16-serial")));
     assert!(!a55.config.iter().any(|c| c.starts_with("hw-backend")) && a55.env.is_empty() && !a55.takeover);
     // Xiaomi Mi A3 (laurel_sprout) on 4.14 / LineageOS where ro.soc.model is often empty: matched by model, codename, or platform.

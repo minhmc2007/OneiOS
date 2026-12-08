@@ -113,7 +113,7 @@ impl MemoryWatch {
             crate::hostcalls::update_info(|i| i.features |= XH_FEATURE_RAM_FIXED);
             let m = mem::state();
             logi!(
-                "memory: the guest's RAM is {} dma-bufs of {} MiB from /dev/dma_heap/system (ram-heap=1): {} MiB allocated, never reclaimed; nothing to prefault or lock, free pages are not given back",
+                "memory: the guest's RAM is {} dma-bufs of {} MiB (ram-heap): {} MiB allocated, never reclaimed; nothing to prefault or lock, free pages are not given back",
                 m.chunks,
                 mem::RAM_CHUNK >> 20,
                 m.size >> 20
@@ -446,7 +446,7 @@ impl MemoryWatch {
         let in_ram = if m.host.is_null() {
             0
         } else if m.heap {
-            // The system heap allocated every page at creation (ram-heap=1); mincore cannot count a dma-buf's mapping.
+            // The system heap allocated every page at creation (ram-heap); mincore cannot count a dma-buf's mapping.
             held
         } else {
             resident_from(&m, from)

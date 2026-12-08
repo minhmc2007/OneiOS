@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Port of mem.c. Guest RAM: one memfd, or on a host whose kernel's amdgpu cannot import a udmabuf (the Galaxy A55,
-//! docs/a55.md) several dma-bufs from /dev/dma_heap/system (`ram-heap=1`). xnuhost maps all of it once (the kernel's
+//! docs/a55.md) several dma-bufs from a dma-heap (`ram-heap`; the system heap, or a CMA heap first with `cma`).
+//! xnuhost maps all of it once (the kernel's
 //! window, at the address the kernel runs at); each iOS task maps the pages XNU's pmap gives it, at the addresses iOS
 //! expects, from the same file (or the file's chunk). Shared memory between tasks is therefore two mappings of one
 //! offset.
@@ -27,7 +28,7 @@ use xnuhost_abi::{XH_PROT_EXEC, XH_PROT_READ, XH_PROT_WRITE};
 /// mapped with one entry. The file is HEAD_ROOM longer than the RAM for it; the head is mapped, never guest RAM.
 pub const HEAD_ROOM: u64 = 2 << 20;
 
-/// ram-heap=1: one dma-buf of the RAM is this big (the last is shorter). See the module's comment: the system heap's
+/// ram-heap: one dma-buf of the RAM is this big (the last is shorter). See the module's comment: the system heap's
 /// mmap cost grows with the offset into a buffer, and this bounds it to one chunk's pages.
 pub const RAM_CHUNK_SHIFT: u32 = 24;
 pub const RAM_CHUNK: u64 = 1 << RAM_CHUNK_SHIFT;
@@ -72,7 +73,7 @@ pub struct Mem {
     pub head: u64,
     /// the window is mapped with MADV_HUGEPAGE (huge_choose said shmem THP)
     pub huge: bool,
-    /// the RAM is a dma-buf from /dev/dma_heap/system (ram-heap=1), not a memfd
+    /// the RAM is a dma-buf from /dev/dma_heap/system (ram-heap), not a memfd
     pub heap: bool,
     /// ram-heap: how many dma-bufs the RAM is (0 with a memfd); `fd` is the first
     pub chunks: u32,
@@ -180,34 +181,67 @@ struct HeapAlloc {
 
 const DMA_HEAP_IOCTL_ALLOC: u32 = xh_core::ioctl::iowr(b'H', 0, std::mem::size_of::<HeapAlloc>());
 
-/// A dma-buf of `len` bytes from /dev/dma_heap/system (the generic system heap, s5e8845-dma-heap.dtsi; the Galaxy
-/// A55's only one). Its pages are allocated at once and never reclaimed; no CLOEXEC, so the task factory keeps it.
-/// Samsung's amdgpu calls the dma-buf ops' get_flags on an import, which a udmabuf has not (docs/a55.md). The RAM is
-/// several of these ([`create`]); the GPU self-test's own buffer is one.
+/// The dma-heap devices the RAM's chunks come from: the generic system heap, and the CMA heaps `ram-heap=cma` tries
+/// in order (a heap's name is its CMA region's; a kernel without one has neither node).
+const HEAP_SYSTEM: &str = "/dev/dma_heap/system";
+const HEAP_CMA: [&str; 2] = ["/dev/dma_heap/linux,cma", "/dev/dma_heap/reserved"];
+
+/// A dma-buf of `len` bytes from /dev/dma_heap/system (the generic system heap, s5e8845-dma-heap.dtsi). Its pages
+/// are allocated at once and never reclaimed; no CLOEXEC, so the task factory keeps it. Samsung's amdgpu calls the
+/// dma-buf ops' get_flags on an import, which a udmabuf has not (docs/a55.md). The RAM is several of these
+/// ([`create`]); the GPU self-test's own buffer is one.
 pub fn dma_heap_buffer(len: u64) -> Result<i32, SetupFailed> {
+    dma_heap_buffer_from(HEAP_SYSTEM, len)
+}
+
+/// A dma-buf of `len` bytes from the dma-heap device `dev`.
+fn dma_heap_buffer_from(dev: &str, len: u64) -> Result<i32, SetupFailed> {
+    let mut path = Vec::with_capacity(dev.len() + 1);
+    path.extend_from_slice(dev.as_bytes());
+    path.push(0);
     // SAFETY: a NUL-terminated path; no O_CREAT, so no mode.
-    let dev = unsafe { libc::open(c"/dev/dma_heap/system".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
-    if dev < 0 {
-        loge!("/dev/dma_heap/system: {}", strerror(errno()));
+    let heap = unsafe { libc::open(path.as_ptr() as *const libc::c_char, libc::O_RDWR | libc::O_CLOEXEC) };
+    if heap < 0 {
+        loge!("{}: {}", dev, strerror(errno()));
         return Err(SetupFailed);
     }
     // `fd` is what the kernel fills in; dma_heap_ioctl_allocate refuses any call whose fd is not 0 (-EINVAL, which
     // stopped the A55's first ram-heap boot at 2306 MiB).
     let mut a = HeapAlloc { len, fd: 0, fd_flags: libc::O_RDWR as u32, heap_flags: 0 };
     // SAFETY: the structure the request encodes, on the heap's descriptor.
-    let r = unsafe { xh_core::ioctl::ioctl(dev, DMA_HEAP_IOCTL_ALLOC, &mut a) };
+    let r = unsafe { xh_core::ioctl::ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &mut a) };
     // SAFETY: our descriptor of the heap device; the buffer is its own fd.
-    unsafe { libc::close(dev) };
+    unsafe { libc::close(heap) };
     if let Err(e) = r {
-        loge!("dma-heap: {} MiB: ioctl: {}", len >> 20, xh_core::sys::error_text(&e));
+        loge!("dma-heap {}: {} MiB: ioctl: {}", dev, len >> 20, xh_core::sys::error_text(&e));
         return Err(SetupFailed);
     }
     Ok(a.fd as i32)
 }
 
+/// All `n` chunks of the RAM file from `dev`, or none: a failure closes what this call made (the RAM is all from one
+/// heap, so a half-CMA RAM is never mapped).
+fn heap_chunks(dev: &str, n: u64, len: u64) -> Result<Vec<i32>, SetupFailed> {
+    let mut fds = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        match dma_heap_buffer_from(dev, chunk_len(len, i as u32)) {
+            Ok(f) => fds.push(f),
+            Err(_) => {
+                for f in fds {
+                    // SAFETY: a dma-buf this call made.
+                    unsafe { libc::close(f) };
+                }
+                return Err(SetupFailed);
+            }
+        }
+    }
+    Ok(fds)
+}
+
 /// Creates the RAM file (before the task factory forks): size + HEAD_ROOM bytes. A memfd unless `heap` (then
-/// ceil((size + HEAD_ROOM) / 16 MiB) dma-bufs from the system dma-heap, [`RAM_CHUNK`]).
-pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
+/// ceil((size + HEAD_ROOM) / 16 MiB) dma-bufs); `cma` takes them from a CMA heap when one can hold every chunk (a
+/// contiguous range: a page's map finds it by index), else from the system heap, logged.
+pub fn create(size: u64, heap: bool, cma: bool) -> Result<(), SetupFailed> {
     let len = match size.checked_add(HEAD_ROOM) {
         Some(v) => v,
         None => {
@@ -227,28 +261,49 @@ pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
             );
             return Err(SetupFailed);
         }
-        let mut fds = Vec::with_capacity(n as usize);
-        for i in 0..n {
-            match dma_heap_buffer(chunk_len(len, i as u32)) {
-                Ok(f) => {
-                    CHUNK_FDS[i as usize].store(f, Relaxed);
-                    fds.push(f);
-                }
-                Err(_) => {
-                    for f in fds {
-                        // SAFETY: a dma-buf this create made; the process is stopping anyway.
-                        unsafe { libc::close(f) };
-                    }
-                    return Err(SetupFailed);
+        let mut from = HEAP_SYSTEM;
+        let mut made = None;
+        if cma {
+            for dev in HEAP_CMA {
+                if let Ok(fds) = heap_chunks(dev, n, len) {
+                    made = Some(fds);
+                    from = dev;
+                    break;
                 }
             }
+            if made.is_none() {
+                logi!(
+                    "RAM: no CMA heap took the {} dma-bufs; the system heap's {} MiB chunks instead (ram-heap=cma)",
+                    n,
+                    RAM_CHUNK >> 20
+                );
+            }
         }
-        logi!(
-            "RAM: {} MiB in {} dma-bufs of {} MiB (ram-heap=1; a task's page map walks one chunk's list, not the whole RAM's)",
-            size >> 20,
-            n,
-            RAM_CHUNK >> 20
-        );
+        let fds = match made {
+            Some(fds) => fds,
+            None => heap_chunks(HEAP_SYSTEM, n, len)?,
+        };
+        for (i, f) in fds.iter().enumerate() {
+            CHUNK_FDS[i].store(*f, Relaxed);
+        }
+        if from == HEAP_SYSTEM {
+            let kind = if cma { "cma" } else { "1" };
+            logi!(
+                "RAM: {} MiB in {} dma-bufs of {} MiB (ram-heap={}; a task's page map walks one chunk's list, not the whole RAM's)",
+                size >> 20,
+                n,
+                RAM_CHUNK >> 20,
+                kind
+            );
+        } else {
+            logi!(
+                "RAM: {} MiB in {} dma-bufs of {} MiB from {} (ram-heap=cma; a task's page map at any offset is one page of the contiguous range)",
+                size >> 20,
+                n,
+                RAM_CHUNK >> 20,
+                from
+            );
+        }
         (fds[0], n as u32)
     } else {
         // Inherited by the task factory: no CLOEXEC. Sealable, and sealed against shrinking once it has its size:
@@ -287,7 +342,7 @@ pub fn create(size: u64, heap: bool) -> Result<(), SetupFailed> {
 /// via `ftruncate`.
 pub fn grow(new_size: u64) -> Result<(), SetupFailed> {
     if MEM.heap.load(Relaxed) {
-        loge!("RAM: cannot grow a dma-heap buffer (ram-heap=1): its size is fixed at create");
+        loge!("RAM: cannot grow a dma-heap buffer (ram-heap): its size is fixed at create");
         return Err(SetupFailed);
     }
     if MEM.host.load(Relaxed) != 0 {
@@ -503,7 +558,7 @@ pub fn kernel_map(va: u64, size: u64, prot: u32, phys: u64) -> i64 {
         .filter(|(x, _)| prot & x != 0)
         .fold(0, |p, (_, l)| p | l);
     // Populated in the same call: the kernel touches what it maps (a stack, a zone page), and each first touch was a
-    // Linux fault of its own on the vCPU (host-overhead, 2026-11-15). A dma-heap RAM (ram-heap=1) is several dma-bufs:
+    // Linux fault of its own on the vCPU (host-overhead, 2026-11-15). A dma-heap RAM (ram-heap) is several dma-bufs:
     // one mmap each, at its place (mem.rs's comment: a chunk's mmap walks its own list only).
     let mut done = 0u64;
     while done < size {
@@ -620,7 +675,7 @@ pub(crate) mod tests {
         let _m = crate::cpu::tests::machine();
         let initial = 4 << 20;
         let larger = 8 << 20;
-        assert!(create(initial, false).is_ok());
+        assert!(create(initial, false, false).is_ok());
         let fd = state().fd;
         assert!(fd >= 0 && state().size == initial);
         let file_size = |fd: i32| -> u64 {

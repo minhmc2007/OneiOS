@@ -999,7 +999,7 @@ impl Bridges {
                         // ram-heap: the pool spans several of the RAM's dma-bufs, and the helper maps one file from an
                         // offset (mem.rs): no direct pool with the heap RAM.
                         logi!(
-                            "encoder: the pool is not handed to the helper: the guest's RAM is {} dma-bufs (ram-heap=1)",
+                            "encoder: the pool is not handed to the helper: the guest's RAM is {} dma-bufs (ram-heap)",
                             m.chunks
                         );
                     } else if m.fd >= 0 && pool.pa >= m.fd_phys {

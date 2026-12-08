@@ -3,7 +3,7 @@
 //! and gpu=3d on an amdgpu host), and what `gpuctl amdgpu` runs alone. Two parts, each line "gpu: self-test: PASS
 //! ..." or one "gpu: self-test: FAIL at ...: why":
 //!   1. the A56 fork's steps (Musicalista/OneiOS-A56 c83b9ca src/gpu3d_xclipse.c; PASS on the A56 2026-11-13/14 in
-//!      its record), by raw ioctls: a udmabuf of a sealed memfd (or, ram-heap=1, a dma-buf of /dev/dma_heap/system,
+//!      its record), by raw ioctls: a udmabuf of a sealed memfd (or, ram-heap, a dma-buf of /dev/dma_heap/system,
 //!      trading an A55's panic for the kernel: docs/a55.md) imported into the render node (PRIME), mapped at a GPU
 //!      address (GEM_VA), an amdgpu context, a BO list, an IB of eight GFX NOPs (0x80000000, the fork's PACKET2 NOP)
 //!      submitted (CS) and its fence waited for (WAIT_CS, 1 s);
@@ -502,7 +502,7 @@ fn renderer(dev: Arc<dyn Dev>, node: &str, heap: bool, log: LogFn) -> Result<(),
     Ok(())
 }
 
-/// Both parts on `node`; Err(the FAIL line). `heap`: the RAM is a dma-buf from /dev/dma_heap/system (ram-heap=1).
+/// Both parts on `node`; Err(the FAIL line). `heap`: the RAM is a dma-buf from /dev/dma_heap/system (ram-heap).
 pub fn run(dev: Arc<dyn Dev>, node: &str, heap: bool, log: LogFn) -> Result<(), String> {
     raw(&*dev, node, heap, log)?;
     renderer(dev, node, heap, log)
