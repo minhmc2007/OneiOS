@@ -1366,19 +1366,14 @@ impl Config {
             "ram-fit" => self.ram_fit_on = flag(value)?,
             "ram-huge" => self.ram_huge = flag(value)?,
             "ram-heap" => match value {
-                "1" | "yes" | "true" | "system" => {
-                    self.ram_heap = true;
-                    self.ram_heap_cma = false;
-                }
                 "cma" => {
                     self.ram_heap = true;
                     self.ram_heap_cma = true;
                 }
-                "0" | "no" | "false" => {
-                    self.ram_heap = false;
+                _ => {
+                    self.ram_heap = flag(value)?;
                     self.ram_heap_cma = false;
                 }
-                _ => return Err(SetError::BadValue),
             },
             "ram-gpu-reserve" => self.ram_gpu_reserve = size_below_tib(value)?,
             "ram-pagetable-percent" => self.ram_pagetable_percent = number(value, 0, 50)?,
