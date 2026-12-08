@@ -896,6 +896,7 @@ unsafe extern "C" fn xs_handler(signo: i32, info: *mut KSiginfo, uc: *mut KUcont
     // and the trap page's fields would be written over the stub's first code page. It has no trap page (it waits on
     // the service page, never runs iOS code), so a signal on it means a system call the seccomp filter should have
     // allowed: end the task, with a code of its own, instead of running a region this handler has just overwritten.
+    // SAFETY: the config page is at a fixed offset of the stub's own region, filled in by xnuhost before the fork.
     let base = unsafe { (*config).base };
     if (tp as u64) < base + XS_THREADS_OFF || (tp as u64) >= base + XS_REGION_SIZE {
         sys!(NR_EXIT_GROUP, 74);
