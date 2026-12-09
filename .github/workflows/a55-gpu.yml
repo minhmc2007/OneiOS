@@ -28,7 +28,12 @@ jobs:
         timeout-minutes: 30
         run: |
           set -euo pipefail
-          brew install ninja bison flex coreutils llvm uv
+          brew install gawk ninja bison flex coreutils llvm uv
+          # The GL bundle's generator reads multi-line -v values and entry lists: macOS's awk mangles them
+          # ("newline in string ..."), GNU awk is what the Linux builds run.
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$(brew --prefix gawk)/bin/gawk" "$RUNNER_TEMP/bin/awk"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
@@ -54,6 +59,7 @@ jobs:
           JOBS: '6'
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/bin:$PATH"   # GNU awk (gen-gld.sh's lists)
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
           export IOS_SDK="$sdk" IOS_TBD="$sdk"
           echo "SDK $sdk"
