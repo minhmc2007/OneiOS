@@ -1,18 +1,18 @@
-# Build the Galaxy A56's GPU plug-ins (OneiOSRadeonMetal, OneiOSRadeonGL) for iOS 16.5 20F66 (the
-# Galaxy A55 uses them too, docs/a55.md) on a macOS runner: Xcode's clang, ld and iPhoneOS SDK, the
-# pinned public sources and this tree's patches. No Apple image, no shared cache: the bundle links
-# against the SDK's stubs (IOS_TBD=$SDK). The artifact is what `oneios-tool build package` takes as
-# METAL_AMD_DIR and what `image a56-gpu-place` puts into the image set.
-name: metal-amd
+# Build the Galaxy A55's GPU plug-ins (OneiOSRadeonMetal, OneiOSRadeonGL) for iOS 16.5 20F66 (iPhone10,3,
+# arm64) on a macOS runner: Xcode's clang, ld and iPhoneOS SDK, the pinned public sources and this tree's
+# patches. No Apple image, no shared cache: the bundle links against the SDK's stubs (IOS_TBD=$SDK).
+# The artifact is what `oneios-tool build package` takes as METAL_AMD_DIR and what the image build's
+# GPU placement step puts into the image set. Manual run, or a push to the plug-in's sources.
+name: a55-gpu
 on:
   workflow_dispatch:
   push:
-    paths: ["userland/metal-amd/**", ".github/workflows/metal-amd.yml"]
+    paths: ["userland/metal-amd/**", ".github/workflows/a55-gpu.yml"]
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,22 +58,25 @@ jobs:
           export IOS_SDK="$sdk" IOS_TBD="$sdk"
           echo "SDK $sdk"
           userland/metal-amd/build.sh all 2>&1 | tee metal-amd-build.log
-      - name: Verify the bundles
+          userland/metal-amd/air/build.sh plugin out/metal-amd/build-ios 2>&1 | tee -a metal-amd-build.log
+      - name: Verify the bundles and the GPU addon
         if: always()
         run: |
           set -euo pipefail
-          gl=out/metal-amd/gl/OneiOSRadeonGL.bundle/OneiOSRadeonGL
-          mt=out/metal-amd/OneiOSRadeonMetal.bundle/OneiOSRadeonMetal
-          for f in "$gl" "$mt" "$mt/../oneios-target" "$gl/../oneios-target"; do
+          mt=out/metal-amd/OneiOSRadeonMetal.bundle
+          gl=out/metal-amd/gl/OneiOSRadeonGL.bundle
+          for f in "$mt/OneiOSRadeonMetal" "$mt/libOneiOSRadeonAir.dylib" "$mt/oneios-target" \
+                   "$gl/OneiOSRadeonGL" "$gl/oneios-target" \
+                   out/metal-amd/OneiOSRadeonMetal.gpuaddon out/metal-amd/liboneios_radeonsi.dylib; do
             [ -s "$f" ] || { echo "::error::missing $f"; exit 1; }
           done
-          [ "$(cat out/metal-amd/OneiOSRadeonMetal.bundle/oneios-target)" = "iPhone10,3 20F66" ]
-          [ "$(cat out/metal-amd/gl/OneiOSRadeonGL.bundle/oneios-target)" = "iPhone10,3 20F66" ]
+          [ "$(cat "$mt/oneios-target")" = "iPhone10,3 20F66" ]
+          [ "$(cat "$gl/oneios-target")" = "iPhone10,3 20F66" ]
           ls -l out/metal-amd out/metal-amd/gl | tee -a metal-amd-build.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: metal-amd-20F66
+          name: a55-gpu-20F66
           if-no-files-found: warn
           retention-days: 14
           path: |
