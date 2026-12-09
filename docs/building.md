@@ -1358,7 +1358,8 @@ oneios-tool ios tbd-diff A B                                               # two
   entitlements; signed once and again), and the five helpers of `userland/helpers/build.sh` byte for byte. No bundle seal
   (`_CodeSignature/CodeResources`): the kernel checks a mapped library by its CDHash alone.
 - `ios macho-check`: arm64e, platform iOS, signed with 4 KiB pages, every library has a stub, every undefined symbol
-  is exported by the library it is bound to (re-exports followed). `--local FILE` names a dylib that travels with
+  is exported by the library it is bound to (re-exports followed; a stub that lists a library only under the sibling
+  ABI, as Apple's SDK stubs do under `arm64e-ios`, counts for `arm64-ios` too). `--local FILE` names a dylib that travels with
   the file; `--sdk` checks against the SDK's stubs instead. It reads the load commands, the symbol table and the
   stubs itself (the script needed `llvm-nm`, `llvm-objdump` and PyYAML); its reports are the script's, line for line,
   on 11 of 11 cases (with both sets of stubs and the Metal bundle).

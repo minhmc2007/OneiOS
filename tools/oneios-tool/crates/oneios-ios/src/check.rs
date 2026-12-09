@@ -9,7 +9,9 @@
 //!    from the guest's own shared cache); --sdk checks against the SDK of scripts/ios/env.sh instead. A library
 //!    that travels with the file (the plug-in's Turnip) is named with --local and its symbol table read.
 //! 3. Every undefined symbol is bound to one of those libraries (two-level namespace) and that library, or one it
-//!    re-exports, exports it for arm64e-ios. A strong symbol with no library (-undefined dynamic_lookup) fails:
+//!    re-exports, exports it for the file's ABI (`arm64-ios` or `arm64e-ios`; a stub that lists the library
+//!    only under the sibling ABI, as Apple's SDK stubs do, is read as the same library). A strong symbol with
+//!    no library (-undefined dynamic_lookup) fails:
 //!    dyld refuses the file at load. Weak ones are counted (NULL when absent).
 //! 4. It is signed, with 4 KiB signature pages (`ios sign`).
 
@@ -47,6 +49,16 @@ fn local_exports(path: &str) -> Result<BTreeSet<String>> {
     Ok(m.symbols()?.into_iter().filter(|s| !s.is_stab() && s.is_external() && !s.is_undefined()).map(|s| s.name).collect())
 }
 
+/// The other pointer-auth ABI of the same target (`arm64-ios` <-> `arm64e-ios`): a stub may list a
+/// library's exports under only one of them.
+fn sibling(target: &str) -> Option<&'static str> {
+    match target {
+        "arm64-ios" => Some("arm64e-ios"),
+        "arm64e-ios" => Some("arm64-ios"),
+        _ => None,
+    }
+}
+
 struct Libraries<'a> {
     root: &'a str,
     target: &'a str,
@@ -68,8 +80,15 @@ impl Libraries<'_> {
         }
         if let Some(stub) = stub_for(self.root, name) {
             let text = std::fs::read_to_string(&stub).with_context(|| stub.clone())?;
-            for d in tbd::exports(&text, self.target).with_context(|| stub.clone())? {
-                self.exports.insert(d.install_name, (d.symbols, d.reexports));
+            // Apple's SDK stubs list a library's exports once, under the ABI the system libraries use
+            // (arm64e-ios), and only the ABI-specific ones under the other: an arm64 build resolves the
+            // rest through the same stubs (ld does the same), so read the sibling ABI's entries too.
+            for target in std::iter::once(self.target).chain(sibling(self.target)) {
+                for d in tbd::exports(&text, target).with_context(|| stub.clone())? {
+                    let e = self.exports.entry(d.install_name).or_default();
+                    e.0.extend(d.symbols);
+                    e.1.extend(d.reexports);
+                }
             }
         }
         Ok(())
