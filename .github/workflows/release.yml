@@ -1,11 +1,11 @@
 # OneiOS's one workflow (docs/releases.md, "CI and releases"): the runtime package and the OneOS app (the fork,
 # submodule app/) built at the same time on two runners, and a release that carries both.
 #
-#   plan ──┬── runtime    (ubuntu-24.04) script checks, host tests, oneios-tool build package, the Apple-file refusal,
-#          │                             elf-check, drm2kgsl, the package's members, bin/oneios-tool for the
-#          │                             phone and oneios-tool-VERSION-android-arm64 beside the package
-#          ├── runtime-ci (ubuntu-24.04) a push to main only: the runtime package as the asset of the rolling
-#          │                             prerelease `ci` (an Actions artifact is a .zip; the app imports .tar.zst)
+#   plan ──┬── a55-gpu    (xcode-27)     the Galaxy A55's GPU plug-ins for iOS 16.5 (20F66) as METAL_AMD_DIR
+#          │      └── runtime (ubuntu-24.04) script checks, host tests, oneios-tool build package with the
+#          │                             plug-ins (REQUIRE_METAL_AMD=1: no runtime without them), the Apple-file
+#          │                             refusal, elf-check, drm2kgsl, the package's members, bin/oneios-tool for
+#          │                             the phone and oneios-tool-VERSION-android-arm64 beside the package
 #          ├── apk        (ubuntu-24.04) app/ at the head of the fork's branch, JDK 21, tribalfs' packages,
 #          │                             ./gradlew [test] assembleFullDebug (tests: dispatch input, skip by default),
 #          │                             the APK's assets checked
@@ -13,11 +13,11 @@
 #          │                             only when the dispatch asks for tests)
 #          └──────────────── release     needs runtime and apk; a tag v* or a dispatch only
 #
-# Triggers: a pull request or a push to main builds both and releases no version (one that changes only the app/
-# pointer, with docs/ or top-level *.md, skips the runtime job: plan); a push to main also replaces the runtime package
-# on the rolling prerelease `ci`. A tag vN.N.N[-suffix] on main builds both and releases both. A dispatch (Actions,
-# "build and release", Run workflow) on main takes a version, "both", "runtime only" or "apk only", and whether to run
-# the app's unit tests (skip by default: the APK build alone, and no macOS runner).
+# Triggers: a pull request builds both and releases no version (one that changes only the app/ pointer, with docs/ or
+# top-level *.md, skips the runtime job: plan). A push to main starts nothing (since 2026-12-09): a release is a tag
+# vN.N.N[-suffix] on main (builds both and releases both) or a dispatch (Actions, "build and release", Run workflow;
+# inputs version, "both", "runtime only" or "apk only", and whether to run the app's unit tests, skip by default: the
+# APK build alone, and no macOS runner). The rolling `ci` prerelease is frozen at its last package.
 # The runtime job never checks out app/: the fork's tree cannot reach the package. Nothing of Apple's, Samsung's,
 # Google's or OPPO's is downloaded or uploaded here: oneios-tool build package refuses Apple files (`oneios-tool package`),
 # and .github/scripts/check-apk.sh refuses an APK that carries a package set, an image or firmware.
@@ -25,7 +25,6 @@ name: build and release
 on:
   pull_request:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -137,8 +136,15 @@ jobs:
           echo "release=$release version=$version runtime=$runtime apk=$apk tests=$tests"
           { echo "release=$release"; echo "version=$version"; echo "runtime=$runtime"; echo "apk=$apk"; echo "tests=$tests"; } >> "$GITHUB_OUTPUT"
 
-  runtime:
+  a55-gpu:
+    # The Galaxy A55's GPU plug-ins for iOS 16.5 (20F66), on a Mac: the runtime job is Linux and cannot link
+    # Mach-O. It hands them over as METAL_AMD_DIR, so every runtime carries them (docs/releases.md).
     needs: plan
+    if: needs.plan.outputs.runtime == 'true'
+    uses: ./.github/workflows/a55-gpu.yml
+
+  runtime:
+    needs: [plan, a55-gpu]
     if: needs.plan.outputs.runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -187,6 +193,13 @@ jobs:
           set -euo pipefail
           scripts/setup/get-references.sh virglrenderer
           test -f external/virglrenderer/src/drm/drm2kgsl/drm2kgsl_renderer.c || { echo "virglrenderer checkout has no drm2kgsl"; exit 1; }
+      - name: The Galaxy A55's GPU plug-ins (the a55-gpu job's artifact)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: a55-gpu-20F66
+          path: .
+      - name: The plug-ins' sources (their .build.json and NOTICE name these pins and carry their licences)
+        run: scripts/setup/get-references.sh mesa-droidvm Jesvi-iOS
       - name: Host tests
         run: |
           set -euo pipefail
@@ -216,7 +229,26 @@ jobs:
           echo "$ksha  $(ls out/kernel/dl/xnu-*.tar.zst)" | sha256sum -c -
           zstd -dc out/kernel/dl/xnu-*.tar.zst | tar -x -C out/kernel/current
       - name: Package (refuses Apple files and what Android cannot load)
+        env:
+          # Every runtime a release or main publishes carries the Galaxy A55's GPU plug-ins: the a55-gpu job's
+          # artifact. REQUIRE_METAL_AMD makes a missing one a failure, not a runtime without them.
+          METAL_AMD_DIR: out/metal-amd
+          REQUIRE_METAL_AMD: '1'
         run: tools/oneios-tool/target/release/oneios-tool build package "$VERSION"
+      - name: The package carries the Galaxy A55's GPU plug-ins and names them
+        run: |
+          set -euo pipefail
+          a=out/release/oneios-runtime-$VERSION-arm64.tar.zst
+          zstd -dc "$a" | tar -t > a55-members.txt
+          for f in lib/guest/OneiOSRadeonMetal.bundle/OneiOSRadeonMetal lib/guest/OneiOSRadeonGL.bundle/OneiOSRadeonGL; do
+            grep -qx "$f" a55-members.txt || { echo "::error::the package has no $f"; exit 1; }
+          done
+          j=$(mktemp)
+          zstd -dc "$a" | tar -xO runtime.json > "$j"
+          for want in '"metal_a56"' lib/guest/OneiOSRadeonMetal.bundle lib/guest/OneiOSRadeonGL.bundle; do
+            grep -q "$want" "$j" || { echo "::error::runtime.json has no $want"; cat "$j"; exit 1; }
+          done
+          echo "runtime.json names the plug-ins, the package holds them ($(wc -l < a55-members.txt) members)"
       - name: The package's xnuhost and gpuctl have drm2kgsl
         run: |
           set -euo pipefail
@@ -256,43 +288,6 @@ jobs:
             out/release/oneios-tool-*-android-arm64
           if-no-files-found: error
           retention-days: 14
-
-  runtime-ci:
-    # GitHub wraps an Actions artifact in a .zip; the app imports a .tar.zst. The runtime job's package from a push
-    # to main is therefore also put on one rolling prerelease, `ci`, whose asset is the package itself, so it can be
-    # downloaded and imported on the phone (docs/releases.md, "Importing main's runtime from the `ci` release").
-    needs: [plan, runtime]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.runtime.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    concurrency:
-      group: runtime-ci
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: oneios-runtime
-          path: out/release
-      - name: The package is the runtime job's own bytes
-        run: |
-          set -euo pipefail
-          cd out/release
-          sha256sum -c oneios-runtime-*.tar.zst.sha256
-      - name: Put the package on the rolling ci prerelease
-        run: |
-          set -euo pipefail
-          tag=ci
-          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-              --title "CI runtime (main)" \
-              --notes "The runtime package built from the head of \`main\`. Each run replaces the package; it is a rolling build, not a release (a tag \`vN.N.N\` makes the release). Download \`oneios-runtime-<version>-arm64.tar.zst\` and import it in the OneOS app with \"I have the file\"."
-          fi
-          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber \
-            out/release/oneios-runtime-*.tar.zst out/release/oneios-runtime-*.tar.zst.sha256
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | "  \(.name) \(.size)")'
 
   apk:
     needs: plan

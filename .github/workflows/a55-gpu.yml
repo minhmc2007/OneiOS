@@ -2,12 +2,12 @@
 # arm64) on a macOS runner: Xcode's clang, ld and iPhoneOS SDK, the pinned public sources and this tree's
 # patches. No Apple image, no shared cache: the bundle links against the SDK's stubs (IOS_TBD=$SDK).
 # The artifact is what `oneios-tool build package` takes as METAL_AMD_DIR and what the image build's
-# GPU placement step puts into the image set. Manual run, or a push to the plug-in's sources.
+# GPU placement step puts into the image set. Manual run, or the release workflow's runtime job
+# (workflow_call): every runtime a tag or a dispatch releases carries the plug-ins. Nothing runs on a push.
 name: a55-gpu
 on:
   workflow_dispatch:
-  push:
-    paths: ["userland/metal-amd/**", ".github/workflows/a55-gpu.yml"]
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -85,4 +85,5 @@ jobs:
             out/metal-amd/gl/OneiOSRadeonGL.bundle
             out/metal-amd/liboneios_radeonsi.dylib
             out/metal-amd/oneios-radeonsi.build.txt
+            out/metal-amd/libdrm-2.4.133/amdgpu/amdgpu_bo.c
             metal-amd-build.log

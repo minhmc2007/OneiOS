@@ -227,30 +227,37 @@ manual-only `.github/workflows/metal-plugin.yml` builds the Metal plug-in for a 
 "build and release" are:
 
 ```
-plan ──┬── runtime    ubuntu-24.04   the runtime package and its checks
+plan ──┬── a55-gpu    xcode-27       the Galaxy A55's GPU plug-ins (the runtime's lib/guest/), as METAL_AMD_DIR
+       │      └── runtime  ubuntu-24.04   the runtime package and its checks
        ├── apk        ubuntu-24.04   the OneOS app (submodule app/) and its checks
        ├── apk-macos  xcode-27       ./gradlew test of the same app on a Mac (a dispatch with tests=run only)
        └───────────── release        needs runtime and apk; a tag or a dispatch only
 ```
 
-`runtime`, `apk` and `apk-macos` start together after `plan`; the app's unit tests are skipped by default (`tests=skip`),
-so `apk` runs `assembleFullDebug` alone and `apk-macos` does not start. The runtime job does not build or download the
-optional guest plug-ins.
+`a55-gpu` and `apk` start together after `plan`; `runtime` starts when `a55-gpu` has built the plug-ins. The app's
+unit tests are skipped by default (`tests=skip`), so `apk` runs `assembleFullDebug` alone and `apk-macos` does not
+start. The runtime job downloads the `a55-gpu` artifact and packages with `METAL_AMD_DIR` and
+`REQUIRE_METAL_AMD=1`: **every runtime a tag or a dispatch releases carries the Galaxy A55's GPU plug-ins**
+(`lib/guest/OneiOSRadeonMetal.bundle`, `lib/guest/OneiOSRadeonGL.bundle`, `runtime.json` `metal_a56`) or the job
+fails. No other optional guest plug-in is built here.
 
 | Trigger | Builds | Releases |
 |---|---|---|
-| a pull request, a push to `main` | runtime; a push to `main` builds the apk only when `app/` changed (a pull request always does), and a change of only the `app/` pointer (with `docs/` or top-level `*.md`) skips runtime | nothing versioned (the runtime package and APK are Actions artifacts; a push to `main` also replaces the runtime package on the rolling prerelease `ci`) |
-| a tag `vN.N.N` or `vN.N.N-suffix` on `main` | runtime, apk | the runtime and the APK on the release of the tag |
-| a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version`, `both` / `runtime only` / `apk only`, and `tests` `skip` (default) / `run`) | runtime and/or apk as selected; the unit tests and apk-macos only with `tests=run` | the release `v<version>`, its tag made at the dispatched commit when missing |
+| a pull request | runtime and apk; a change of only the `app/` pointer (with `docs/` or top-level `*.md`) skips runtime | nothing versioned (Actions artifacts only) |
+| a tag `vN.N.N` or `vN.N.N-suffix` on `main` | the A55 plug-ins, runtime, apk | the runtime and the APK on the release of the tag |
+| a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version`, `both` / `runtime only` / `apk only`, and `tests` `skip` (default) / `run`) | the A55 plug-ins, runtime and/or apk as selected; the unit tests and apk-macos only with `tests=run` | the release `v<version>`, its tag made at the dispatched commit when missing |
 | a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24A446`) | the selected Metal plug-in on `xcode-27` | no release; a separate Actions artifact |
+| a dispatch of `a55-gpu` | the Galaxy A55's GPU plug-ins for `iPhone10,3 20F66` on `xcode-27` (also the first job of a release) | no release; the runtime job's `METAL_AMD_DIR` artifact |
 
-- **plan**: whether the run releases, the version (`0.0.0-ci` when not), what it builds. For a pull request or a push to
-  a branch whose only changes are the `app/` submodule pointer, `docs/` and top-level `*.md`, it sets `runtime=false`
-  (the runtime job never checks out `app/`); tags, dispatches and any other changed path keep the runtime job. A push
-  to `main` sets `apk=false` unless `app/` changed: the APK is the app's check, runtime changes are the runtime's, and
-  a release builds the APK anyway. A release's version must be
-  `N.N.N[-suffix]` and its commit on `main`. A tag whose release exists already (published from a build machine by
-  `scripts/release/release.sh`, "Releasing from a build machine" below) does not release again: its run builds only.
+A push starts nothing (since 2026-12-09): a release is a tag or a dispatch. The rolling `ci` prerelease is frozen at
+its last package.
+
+- **plan**: whether the run releases, the version (`0.0.0-ci` when not), what it builds. For a pull request whose only
+  changes are the `app/` submodule pointer, `docs/` and top-level `*.md`, it sets `runtime=false`
+  (the runtime job never checks out `app/`); dispatches and any other changed path keep the runtime job. A release's
+  version must be `N.N.N[-suffix]` and its commit on `main`. A tag whose release exists already (published from a build
+  machine by `scripts/release/release.sh`, "Releasing from a build machine" below) does not release again: its run
+  builds only.
 - **metal-plugin**: manual-only Xcode 27 build on `xcode-27`. It fetches the pinned public sources, builds
   `NativeAdrenoMetal.bundle` and its `.gpuaddon` sidecar for the selected target, and uploads the bundle, build record,
   check report and build log as a separate artifact. It has no guest image-set input, so it accepts the absence of the
@@ -281,11 +288,6 @@ optional guest plug-ins.
   the phone", below). Artifact `oneios-runtime`: the `.tar.zst`, its `.sha256`, `.runtime.json`, and
   `oneios-tool-<version>-android-arm64` with its `.sha256`. Its limit is 45 min (the tool's Android build comes on
   top of the host one).
-- **runtime-ci**: a push to `main` only, after `runtime`. GitHub wraps an Actions artifact in a `.zip`; the OneOS app
-  imports a `.tar.zst`. This job downloads the `oneios-runtime` artifact, checks its `.sha256`, creates the
-  prerelease `ci` at the built commit when it is missing, and uploads the package and its `.sha256` with
-  `--clobber`, so the head of `main` can be imported on the phone ("Importing main's runtime from the `ci` release"
-  below). A pull request does not touch the release.
 - **apk**: what the fork's `.github/workflows/oneios-apk.yml` does, from OneiOS. `git submodule update --init
   --remote app` (the head of the branch `.gitmodules` names, `oneios`; the commit recorded in OneiOS is printed beside
   it); the token for tribalfs' packages (below); JDK 21 (Temurin); Gradle (`setup-gradle`, its open-source `basic`
@@ -320,23 +322,15 @@ optional guest plug-ins.
   the apk job checked), writes the
   notes, creates the release (a pre-release when the version has a suffix; `--latest=false` without a runtime), or
   adds this run's notes to an existing one. Assets are added, never replaced: an asset already on the release with
-  the same SHA-256 (GitHub's `digest`) is left, one with other bytes stops the job. The rolling `ci` prerelease is
-  the exception: `runtime-ci` replaces its package on every push to `main`.
+  the same SHA-256 (GitHub's `digest`) is left, one with other bytes stops the job.
 - Nothing of Apple's is downloaded. Actions are pinned by commit. A rerun needs Actions write, which the agents'
   token may not have; a push starts a new run.
 
-### Importing main's runtime from the `ci` release
+### Importing a runtime from the `ci` release (retired)
 
-A push to `main` replaces the runtime package on the prerelease `ci` of the repository that runs the workflow
-(`minhmc2007/OneiOS` for the Galaxy A55 port). Its asset is the `.tar.zst` itself, not the Actions artifact's
-`.zip`, so the phone's app can import it with "I have the file":
-
-```sh
-gh release download ci --repo <owner>/OneiOS --pattern 'oneios-runtime-*.tar.zst'
-```
-
-The name is `oneios-runtime-0.0.0-ci-arm64.tar.zst` for a push (`plan`'s version). The release is a rolling build of
-`main`, not a version: it is never `latest`, and a tag `vN.N.N` makes the real release.
+The prerelease `ci` was updated from every push to `main` until 2026-12-09; it is frozen at its last package and no
+job touches it now. A runtime is imported from its release (`gh release download vN.N.N --pattern
+'oneios-runtime-*.tar.zst'`, then "I have the file" in the app), or from a local build.
 
 **tribalfs' packages.** The SESL9 and oneui-design libraries come from GitHub Packages
 (`maven.pkg.github.com/tribalfs`), whose Maven registry wants a login even for public packages.
